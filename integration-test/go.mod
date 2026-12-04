@@ -6,7 +6,7 @@ toolchain go1.26.10
 
 require (
 	github.com/golang-migrate/migrate/v4 v4.18.2
-	github.com/lib/pq v1.10.9
+	github.com/lib/pq v1.12.3
 	github.com/spf13/viper v1.21.0
 	github.com/wego/pkg/database/postgres v0.1.14
 	github.com/wego/pkg/errors v0.4.12
