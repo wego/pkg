@@ -23,7 +23,7 @@ v2 is HPKE ([RFC 9180]) in base mode (`mode_base`, 0x00), with one fixed suite:
 | Component | Algorithm | HPKE ID |
 | --- | --- | --- |
 | KEM | MLKEM1024-P384 ([draft-ietf-hpke-pq]) | `0x0051` |
-| KDF | HKDF-SHA256 | `0x0001` |
+| KDF | HKDF-SHA384 | `0x0002` |
 | AEAD | AES-256-GCM | `0x0002` |
 
 - The suite is fixed by the version byte. It is not negotiated, and the
@@ -38,7 +38,7 @@ v2 is HPKE ([RFC 9180]) in base mode (`mode_base`, 0x00), with one fixed suite:
   not used.
 
 The Go reference uses `crypto/hpke` from the Go standard library (Go 1.26 or
-later): `hpke.MLKEM1024P384()`, `hpke.HKDFSHA256()`, `hpke.AES256GCM()`.
+later): `hpke.MLKEM1024P384()`, `hpke.HKDFSHA384()`, `hpke.AES256GCM()`.
 
 ## 3. Wire format
 
@@ -270,10 +270,10 @@ Decapsulation reverses it: `ss_PQ = ML-KEM-1024.Decaps(dk_PQ, ct_PQ)`, `ss_T`
 is the x-coordinate of `sk_T * ct_T`, and the same SHA3-256 gives
 `shared_secret`. A `ct_T` that is not a valid P-384 point fails.
 
-Key schedule (RFC 9180 base mode, HKDF-SHA256, `Nk = 32`, `Nn = 12`):
+Key schedule (RFC 9180 base mode, HKDF-SHA384, `Nk = 32`, `Nn = 12`):
 
 ```
-suite_id  = "HPKE" || 0x0051 || 0x0001 || 0x0002
+suite_id  = "HPKE" || 0x0051 || 0x0002 || 0x0002
 context   = 0x00 || LabeledExtract("", "psk_id_hash", "")
                  || LabeledExtract("", "info_hash", info)
 secret    = LabeledExtract(shared_secret, "secret", "")

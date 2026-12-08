@@ -28,12 +28,12 @@ func Test_Info_BindsKeyID(t *testing.T) {
 	require.NoError(t, err)
 	body := ciphertext[headerSize:]
 
-	plaintext, err := hpke.Open(priv.s.sk, hpke.HKDFSHA256(), hpke.AES256GCM(), info(priv.KeyID()), body)
+	plaintext, err := hpke.Open(priv.s.sk, hpke.HKDFSHA384(), hpke.AES256GCM(), info(priv.KeyID()), body)
 	require.NoError(t, err)
 	assert.Equal(t, "4111111111111111", string(plaintext))
 
 	other := priv.KeyID()
 	other[0] ^= 0x01
-	_, err = hpke.Open(priv.s.sk, hpke.HKDFSHA256(), hpke.AES256GCM(), info(other), body)
+	_, err = hpke.Open(priv.s.sk, hpke.HKDFSHA384(), hpke.AES256GCM(), info(other), body)
 	assert.Error(t, err)
 }

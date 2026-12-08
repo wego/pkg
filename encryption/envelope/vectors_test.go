@@ -138,7 +138,7 @@ func Test_Vectors(t *testing.T) {
 
 	assert.Equal(t, "20", vf.Suite.VersionTag)
 	assert.Equal(t, uint16(0x0051), vf.Suite.KEMID)
-	assert.Equal(t, uint16(0x0001), vf.Suite.KDFID)
+	assert.Equal(t, uint16(0x0002), vf.Suite.KDFID)
 	assert.Equal(t, uint16(0x0002), vf.Suite.AEADID)
 	assert.Equal(t, refInfo, vf.Suite.InfoLabel)
 
@@ -253,7 +253,7 @@ func Test_GenerateVectors(t *testing.T) {
 		Suite: vectorSuite{
 			VersionTag: "20",
 			KEMID:      0x0051,
-			KDFID:      0x0001,
+			KDFID:      0x0002,
 			AEADID:     0x0002,
 			InfoLabel:  refInfo,
 		},

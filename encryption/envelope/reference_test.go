@@ -10,6 +10,7 @@ import (
 	"crypto/mlkem/mlkemtest"
 	"crypto/sha256"
 	"crypto/sha3"
+	"crypto/sha512"
 	"encoding/binary"
 	"errors"
 	"testing"
@@ -34,7 +35,7 @@ const (
 )
 
 // suite_id = "HPKE" || I2OSP(kem_id, 2) || I2OSP(kdf_id, 2) || I2OSP(aead_id, 2)
-var refSuiteID = []byte("HPKE\x00\x51\x00\x01\x00\x02")
+var refSuiteID = []byte("HPKE\x00\x51\x00\x02\x00\x02")
 
 type refKey struct {
 	dk  *mlkem.DecapsulationKey1024
@@ -91,7 +92,7 @@ func refCombine(ssPQ, ssT, ctT, ekT []byte) []byte {
 
 func refLabeledExtract(salt []byte, label string, ikm []byte) []byte {
 	in := bytes.Join([][]byte{[]byte("HPKE-v1"), refSuiteID, []byte(label), ikm}, nil)
-	prk, err := hkdf.Extract(sha256.New, in, salt)
+	prk, err := hkdf.Extract(sha512.New384, in, salt)
 	if err != nil {
 		panic(err)
 	}
@@ -101,7 +102,7 @@ func refLabeledExtract(salt []byte, label string, ikm []byte) []byte {
 func refLabeledExpand(prk []byte, label string, info []byte, length int) []byte {
 	in := binary.BigEndian.AppendUint16(nil, uint16(length))
 	in = append(in, bytes.Join([][]byte{[]byte("HPKE-v1"), refSuiteID, []byte(label), info}, nil)...)
-	out, err := hkdf.Expand(sha256.New, prk, string(in), length)
+	out, err := hkdf.Expand(sha512.New384, prk, string(in), length)
 	if err != nil {
 		panic(err)
 	}

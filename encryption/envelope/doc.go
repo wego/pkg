@@ -1,5 +1,5 @@
 // Package envelope implements the v2 card-encryption envelope: HPKE (RFC 9180)
-// base mode with the hybrid KEM MLKEM1024-P384, HKDF-SHA256 and AES-256-GCM,
+// base mode with the hybrid KEM MLKEM1024-P384, HKDF-SHA384 and AES-256-GCM,
 // prefixed by a version byte and a key ID.
 //
 // The v1 format is the ECIES scheme in package ecies. A v1 ciphertext always

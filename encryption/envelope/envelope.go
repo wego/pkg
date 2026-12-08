@@ -27,7 +27,7 @@ const (
 
 var (
 	kem  = hpke.MLKEM1024P384()
-	kdf  = hpke.HKDFSHA256()
+	kdf  = hpke.HKDFSHA384()
 	aead = hpke.AES256GCM()
 )
 
