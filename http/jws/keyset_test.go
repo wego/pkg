@@ -1,0 +1,462 @@
+package jws_test
+
+import (
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/mldsa"
+	"crypto/rand"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"testing"
+	"time"
+
+	"github.com/lestrrat-go/jwx/v2/jwa"
+	"github.com/lestrrat-go/jwx/v2/jwk"
+	jwxjws "github.com/lestrrat-go/jwx/v2/jws"
+	"github.com/lestrrat-go/jwx/v2/jwt"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"github.com/wego/pkg/http/jws"
+)
+
+const (
+	issuer   = "client-a"
+	audience = "payments"
+)
+
+type keyFixture struct {
+	es512   *ecdsa.PrivateKey
+	mldsa65 *mldsa.PrivateKey
+	mldsa87 *mldsa.PrivateKey
+}
+
+func newKeyFixture(t *testing.T) keyFixture {
+	t.Helper()
+
+	es512, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	require.NoError(t, err)
+	mldsa65, err := jws.GenerateKey(jws.MLDSA65)
+	require.NoError(t, err)
+	mldsa87, err := jws.GenerateKey(jws.MLDSA87)
+	require.NoError(t, err)
+
+	return keyFixture{es512: es512, mldsa65: mldsa65, mldsa87: mldsa87}
+}
+
+// keySet holds an old ES512 key and two ML-DSA keys, as a client would during a rotation.
+func (f keyFixture) keySet(t *testing.T, opts ...jws.KeySetOption) *jws.KeySet {
+	t.Helper()
+
+	set, err := jws.NewKeySet([]jws.Key{
+		{ID: "es-1", Algorithm: jwa.ES512, Key: &f.es512.PublicKey},
+		{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65.PublicKey()},
+		{ID: "pq-2", Algorithm: jws.MLDSA87, Key: f.mldsa87.PublicKey()},
+	}, opts...)
+	require.NoError(t, err)
+	return set
+}
+
+func newToken(t *testing.T, exp time.Time) jwt.Token {
+	t.Helper()
+
+	tok, err := jwt.NewBuilder().
+		Issuer(issuer).
+		Audience([]string{audience}).
+		IssuedAt(time.Now()).
+		Expiration(exp).
+		Build()
+	require.NoError(t, err)
+	return tok
+}
+
+func parseOpts() []jwt.ValidateOption {
+	return []jwt.ValidateOption{jwt.WithIssuer(issuer), jwt.WithAudience(audience)}
+}
+
+func Test_KeySet_VerifiesEachKeyByKid(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	signers := []jws.Key{
+		{ID: "es-1", Algorithm: jwa.ES512, Key: f.es512},
+		{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65},
+		{ID: "pq-2", Algorithm: jws.MLDSA87, Key: f.mldsa87},
+	}
+	for _, key := range signers {
+		t.Run(key.ID, func(t *testing.T) {
+			signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), key)
+			require.NoError(t, err)
+
+			msg, err := jwxjws.Parse(signed)
+			require.NoError(t, err)
+			hdr := msg.Signatures()[0].ProtectedHeaders()
+			assert.Equal(t, key.ID, hdr.KeyID())
+			assert.Equal(t, key.Algorithm, hdr.Algorithm())
+			assert.Equal(t, "JWT", hdr.Type())
+
+			tok, err := set.ParseJWT(signed, parseOpts()...)
+			require.NoError(t, err)
+			assert.Equal(t, issuer, tok.Issuer())
+
+			// The set also plugs straight into jwt.Parse.
+			_, err = jwt.Parse(signed, jwt.WithKeyProvider(set), jwt.WithIssuer(issuer), jwt.WithAudience(audience))
+			require.NoError(t, err)
+		})
+	}
+}
+
+func Test_KeySet_Verify_RawJWS(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	payload := []byte("hello")
+	signed, err := jws.Sign(payload, jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+
+	got, err := set.Verify(signed)
+	require.NoError(t, err)
+	assert.Equal(t, payload, got)
+}
+
+func Test_KeySet_TamperedToken(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+
+	_, err = set.ParseJWT(flipSignatureBit(t, signed), parseOpts()...)
+	assert.Error(t, err)
+
+	// Swap in claims from another token, keeping the original header and signature.
+	other, err := jws.SignJWT(newToken(t, time.Now().Add(time.Hour)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+	_, err = set.ParseJWT(spliceClaims(t, signed, other), parseOpts()...)
+	assert.Error(t, err)
+}
+
+func Test_KeySet_WrongKid(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	// Signed with a key outside the set, but labelled with the kid of a key in it.
+	other, err := jws.GenerateKey(jws.MLDSA65)
+	require.NoError(t, err)
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: other})
+	require.NoError(t, err)
+
+	_, err = set.ParseJWT(signed, parseOpts()...)
+	assert.Error(t, err)
+}
+
+func Test_KeySet_UnknownKid(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t, jws.WithDefaultKeyID("es-1"))
+
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "pq-9", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+
+	// An unknown kid never falls back to the default key.
+	_, err = set.ParseJWT(signed, parseOpts()...)
+	assert.ErrorIs(t, err, jws.ErrUnknownKeyID)
+}
+
+func Test_KeySet_WrongAlgorithm(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	t.Run("ES512 token under an ML-DSA kid", func(t *testing.T) {
+		tok := newToken(t, time.Now().Add(time.Minute))
+		signed, err := signWithKid(tok, jwa.ES512, f.es512, "pq-1")
+		require.NoError(t, err)
+
+		_, err = set.ParseJWT(signed, parseOpts()...)
+		assert.ErrorIs(t, err, jws.ErrAlgorithmMismatch)
+	})
+
+	t.Run("ML-DSA-87 token under the ML-DSA-65 kid", func(t *testing.T) {
+		tok := newToken(t, time.Now().Add(time.Minute))
+		signed, err := signWithKid(tok, jws.MLDSA87, f.mldsa87, "pq-1")
+		require.NoError(t, err)
+
+		_, err = set.ParseJWT(signed, parseOpts()...)
+		assert.ErrorIs(t, err, jws.ErrAlgorithmMismatch)
+	})
+
+	t.Run("HS512 keyed with the public key bytes", func(t *testing.T) {
+		tok := newToken(t, time.Now().Add(time.Minute))
+		signed, err := signWithKid(tok, jwa.HS512, f.mldsa65.PublicKey().Bytes(), "pq-1")
+		require.NoError(t, err)
+
+		_, err = set.ParseJWT(signed, parseOpts()...)
+		assert.ErrorIs(t, err, jws.ErrAlgorithmMismatch)
+	})
+}
+
+func Test_KeySet_ExpiredToken(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(-time.Minute)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+
+	_, err = set.ParseJWT(signed, parseOpts()...)
+	assert.ErrorIs(t, err, jwt.ErrTokenExpired())
+}
+
+func Test_KeySet_MissingKid(t *testing.T) {
+	f := newKeyFixture(t)
+
+	// Clients sign ES512 tokens without a kid today.
+	legacy, err := jwt.Sign(newToken(t, time.Now().Add(time.Minute)), jwt.WithKey(jwa.ES512, f.es512))
+	require.NoError(t, err)
+
+	t.Run("no default key", func(t *testing.T) {
+		_, err := f.keySet(t).ParseJWT(legacy, parseOpts()...)
+		assert.ErrorIs(t, err, jws.ErrMissingKeyID)
+	})
+
+	t.Run("default key verifies a token without kid", func(t *testing.T) {
+		_, err := f.keySet(t, jws.WithDefaultKeyID("es-1")).ParseJWT(legacy, parseOpts()...)
+		assert.NoError(t, err)
+	})
+
+	t.Run("default key does not verify another key's token", func(t *testing.T) {
+		pq, err := jwt.Sign(newToken(t, time.Now().Add(time.Minute)), jwt.WithKey(jws.MLDSA65, f.mldsa65))
+		require.NoError(t, err)
+
+		_, err = f.keySet(t, jws.WithDefaultKeyID("es-1")).ParseJWT(pq, parseOpts()...)
+		assert.ErrorIs(t, err, jws.ErrAlgorithmMismatch)
+	})
+}
+
+func Test_KeySet_ClaimChecksStillApply(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+
+	_, err = set.ParseJWT(signed, jwt.WithIssuer("client-b"), jwt.WithAudience(audience))
+	assert.Error(t, err)
+}
+
+func Test_KeySet_AcceptsPEMParsedJWK(t *testing.T) {
+	// payments loads client ES512 keys with jwk.ParseKey(pem, jwk.WithPEM(true)).
+	f := newKeyFixture(t)
+	der, err := x509.MarshalPKIXPublicKey(&f.es512.PublicKey)
+	require.NoError(t, err)
+	pemKey, err := jwk.ParseKey(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: der}), jwk.WithPEM(true))
+	require.NoError(t, err)
+
+	set, err := jws.NewKeySet([]jws.Key{{ID: "es-1", Algorithm: jwa.ES512, Key: pemKey}})
+	require.NoError(t, err)
+
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "es-1", Algorithm: jwa.ES512, Key: f.es512})
+	require.NoError(t, err)
+	_, err = set.ParseJWT(signed, parseOpts()...)
+	assert.NoError(t, err)
+}
+
+func Test_KeySet_StoresPublicKeysOnly(t *testing.T) {
+	f := newKeyFixture(t)
+
+	set, err := jws.NewKeySet([]jws.Key{
+		{ID: "es-1", Algorithm: jwa.ES512, Key: f.es512},
+		{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65},
+	})
+	require.NoError(t, err)
+
+	for _, kid := range []string{"es-1", "pq-1"} {
+		key, ok := set.Key(kid)
+		require.True(t, ok, kid)
+		assert.IsType(t, map[string]any{
+			"es-1": &ecdsa.PublicKey{},
+			"pq-1": &mldsa.PublicKey{},
+		}[kid], key.Key, kid)
+	}
+
+	esKey, _ := set.Key("es-1")
+	assert.NotSame(t, &f.es512.PublicKey, esKey.Key, "must not point into the private key")
+
+	_, ok := set.Key("missing")
+	assert.False(t, ok)
+	assert.ElementsMatch(t, []string{"es-1", "pq-1"}, set.KeyIDs())
+}
+
+func Test_NewKeySet_Invalid(t *testing.T) {
+	f := newKeyFixture(t)
+	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	require.NoError(t, err)
+	mldsa44, err := jws.GenerateKey(jws.MLDSA44)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		keys []jws.Key
+		opts []jws.KeySetOption
+		want error
+	}{
+		{name: "empty", keys: nil, want: jws.ErrInvalidKeySet},
+		{name: "empty kid", keys: []jws.Key{{Algorithm: jws.MLDSA65, Key: f.mldsa65}}, want: jws.ErrInvalidKeySet},
+		{name: "duplicate kid", keys: []jws.Key{
+			{ID: "a", Algorithm: jws.MLDSA65, Key: f.mldsa65},
+			{ID: "a", Algorithm: jws.MLDSA87, Key: f.mldsa87},
+		}, want: jws.ErrInvalidKeySet},
+		{name: "nil key", keys: []jws.Key{{ID: "a", Algorithm: jws.MLDSA65}}, want: jws.ErrUnsupportedKey},
+		{name: "symmetric algorithm", keys: []jws.Key{{ID: "a", Algorithm: jwa.HS512, Key: []byte("secret")}}, want: jws.ErrUnsupportedAlgorithm},
+		{name: "none algorithm", keys: []jws.Key{{ID: "a", Algorithm: jwa.NoSignature, Key: f.mldsa65}}, want: jws.ErrUnsupportedAlgorithm},
+		{name: "P-256 key for ES512", keys: []jws.Key{{ID: "a", Algorithm: jwa.ES512, Key: &p256.PublicKey}}, want: jws.ErrKeyMismatch},
+		{name: "ML-DSA key for ES512", keys: []jws.Key{{ID: "a", Algorithm: jwa.ES512, Key: f.mldsa65}}, want: jws.ErrUnsupportedKey},
+		{name: "EC key for ML-DSA", keys: []jws.Key{{ID: "a", Algorithm: jws.MLDSA65, Key: f.es512}}, want: jws.ErrUnsupportedKey},
+		{name: "ML-DSA-44 key for ML-DSA-65", keys: []jws.Key{{ID: "a", Algorithm: jws.MLDSA65, Key: mldsa44}}, want: jws.ErrKeyMismatch},
+		{name: "EC key with no point", keys: []jws.Key{{ID: "a", Algorithm: jwa.ES512, Key: &ecdsa.PublicKey{Curve: elliptic.P521()}}}, want: jws.ErrUnsupportedKey},
+		{name: "EC point not on the curve", keys: []jws.Key{{ID: "a", Algorithm: jwa.ES512, Key: offCurve(f.es512)}}, want: jws.ErrUnsupportedKey},
+		{name: "jwk.Key with another alg", keys: []jws.Key{{ID: "a", Algorithm: jwa.ES512, Key: jwkWithAlg(t, f.es512, jwa.ES256)}}, want: jws.ErrKeyMismatch},
+		{name: "default kid not in set", keys: []jws.Key{{ID: "a", Algorithm: jws.MLDSA65, Key: f.mldsa65}},
+			opts: []jws.KeySetOption{jws.WithDefaultKeyID("b")}, want: jws.ErrInvalidKeySet},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := jws.NewKeySet(tt.keys, tt.opts...)
+			assert.ErrorIs(t, err, tt.want)
+		})
+	}
+}
+
+func Test_Sign_Invalid(t *testing.T) {
+	f := newKeyFixture(t)
+	tok := newToken(t, time.Now().Add(time.Minute))
+
+	_, err := jws.SignJWT(tok, jws.Key{Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	assert.ErrorIs(t, err, jws.ErrMissingKeyID)
+
+	_, err = jws.Sign([]byte("x"), jws.Key{Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	assert.ErrorIs(t, err, jws.ErrMissingKeyID)
+
+	_, err = jws.SignJWT(tok, jws.Key{ID: "a", Algorithm: jws.MLDSA65, Key: f.mldsa65.PublicKey()})
+	assert.Error(t, err)
+
+	_, err = jws.SignJWT(tok, jws.Key{ID: "a", Algorithm: jws.MLDSA87, Key: f.mldsa65})
+	assert.ErrorIs(t, err, jws.ErrKeyMismatch)
+}
+
+// signWithKid signs tok with any jwx algorithm and sets the kid header, so tests
+// can build tokens the helpers in this package refuse to make.
+func signWithKid(tok jwt.Token, alg jwa.SignatureAlgorithm, key any, kid string) ([]byte, error) {
+	hdrs := jwxjws.NewHeaders()
+	if err := hdrs.Set(jwxjws.KeyIDKey, kid); err != nil {
+		return nil, err
+	}
+	return jwt.Sign(tok, jwt.WithKey(alg, key, jwxjws.WithProtectedHeaders(hdrs)))
+}
+
+// spliceClaims returns signed with its claims replaced by other's claims.
+func spliceClaims(t *testing.T, signed, other []byte) []byte {
+	t.Helper()
+
+	a, b := splitCompact(t, signed), splitCompact(t, other)
+	return []byte(a[0] + "." + b[1] + "." + a[2])
+}
+
+func Test_KeySet_EmptyKidHeader(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t, jws.WithDefaultKeyID("es-1"))
+
+	// A kid header that is present but empty is not the same as no kid.
+	signed, err := signWithKid(newToken(t, time.Now().Add(time.Minute)), jwa.ES512, f.es512, "")
+	require.NoError(t, err)
+	_, err = set.ParseJWT(signed, parseOpts()...)
+	assert.ErrorIs(t, err, jws.ErrUnknownKeyID)
+}
+
+func Test_KeySet_RefusesJSONSerialization(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+
+	// The same valid signature, re-encoded as general JWS JSON.
+	msg, err := jwxjws.Parse(signed)
+	require.NoError(t, err)
+	asJSON, err := json.Marshal(msg)
+	require.NoError(t, err)
+
+	_, err = set.ParseJWT(asJSON, parseOpts()...)
+	assert.ErrorIs(t, err, jws.ErrInvalidToken)
+
+	_, err = set.Verify(asJSON)
+	assert.Error(t, err)
+}
+
+func Test_KeySet_ParseJWT_Type(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t, jws.WithDefaultKeyID("es-1"))
+	claims, err := json.Marshal(newToken(t, time.Now().Add(time.Minute)))
+	require.NoError(t, err)
+
+	t.Run("kid token without typ is refused", func(t *testing.T) {
+		// A raw JWS whose payload happens to look like claims, such as a signed webhook body.
+		signed, err := jws.Sign(claims, jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+		require.NoError(t, err)
+
+		_, err = set.ParseJWT(signed, parseOpts()...)
+		assert.ErrorIs(t, err, jws.ErrInvalidToken)
+	})
+
+	t.Run("typ other than JWT is refused", func(t *testing.T) {
+		signed, err := signWithHeaders(claims, jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "webhook+jws"})
+		require.NoError(t, err)
+
+		_, err = set.ParseJWT(signed, parseOpts()...)
+		assert.ErrorIs(t, err, jws.ErrInvalidToken)
+	})
+
+	t.Run("typ is case-insensitive and may carry the application prefix", func(t *testing.T) {
+		for _, typ := range []string{"jwt", "application/jwt"} {
+			signed, err := signWithHeaders(claims, jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": typ})
+			require.NoError(t, err)
+
+			_, err = set.ParseJWT(signed, parseOpts()...)
+			assert.NoError(t, err, typ)
+		}
+	})
+
+	t.Run("legacy token without kid or typ uses the default key", func(t *testing.T) {
+		signed, err := jwxjws.Sign(claims, jwxjws.WithKey(jwa.ES512, f.es512))
+		require.NoError(t, err)
+
+		_, err = set.ParseJWT(signed, parseOpts()...)
+		assert.NoError(t, err)
+	})
+}
+
+// signWithHeaders signs payload as a compact JWS with the given protected headers.
+func signWithHeaders(payload []byte, alg jwa.SignatureAlgorithm, key any, headers map[string]string) ([]byte, error) {
+	hdrs := jwxjws.NewHeaders()
+	for k, v := range headers {
+		if err := hdrs.Set(k, v); err != nil {
+			return nil, err
+		}
+	}
+	return jwxjws.Sign(payload, jwxjws.WithKey(alg, key, jwxjws.WithProtectedHeaders(hdrs)))
+}
+
+// offCurve returns a copy of key's public key moved off its curve.
+func offCurve(key *ecdsa.PrivateKey) *ecdsa.PublicKey {
+	y := new(big.Int).Add(key.Y, big.NewInt(1))
+	return &ecdsa.PublicKey{Curve: key.Curve, X: key.X, Y: y}
+}
+
+// jwkWithAlg wraps key's public key in a jwk.Key whose own alg is alg.
+func jwkWithAlg(t *testing.T, key *ecdsa.PrivateKey, alg jwa.SignatureAlgorithm) jwk.Key {
+	t.Helper()
+
+	k, err := jwk.FromRaw(&key.PublicKey)
+	require.NoError(t, err)
+	require.NoError(t, k.Set(jwk.AlgorithmKey, alg))
+	return k
+}
