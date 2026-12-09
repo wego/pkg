@@ -2,7 +2,7 @@ module github.com/wego/pkg/database/clauses
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/wego/pkg/strings v0.2.3

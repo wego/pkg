@@ -2,7 +2,7 @@ module github.com/wego/pkg/http/jwt
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/lestrrat-go/jwx/v2 v2.1.7
