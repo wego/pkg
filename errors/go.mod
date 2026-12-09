@@ -2,7 +2,7 @@ module github.com/wego/pkg/errors
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/getsentry/sentry-go v0.50.0

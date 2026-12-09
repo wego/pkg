@@ -2,7 +2,7 @@ module github.com/wego/pkg/http/auth
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/casbin/casbin/v2 v2.135.0
