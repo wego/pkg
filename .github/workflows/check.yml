@@ -107,9 +107,10 @@ jobs:
           updated_pkgs=($UPDATED_PKGS)
 
           for pkg in "${updated_pkgs[@]}"; do
-              # check do we need to run revive, include _test.go files
-              have_go_files=$(find "$pkg" -name '*_test.go' -maxdepth 1 -exec dirname {} \; | sort -u | uniq)
-              if [ -z "$have_go_files" ]; then
+              # run only when a package of this module (not of a nested
+              # module) has tests, in any subdirectory
+              have_tests=$(cd "$pkg" && go list -f '{{if or .TestGoFiles .XTestGoFiles}}{{.ImportPath}}{{end}}' ./... 2>/dev/null)
+              if [ -z "$have_tests" ]; then
                   echo "skipping empty $pkg"
                   continue
               fi
