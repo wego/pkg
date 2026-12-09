@@ -56,7 +56,8 @@ const (
 //   - sslmode: one of disable, allow, prefer, require, verify-ca, verify-full.
 //     Default disable (plaintext), which logs a warning.
 //   - sslrootcert: path to the PEM CA bundle (or "system"). Required for
-//     verify-ca and verify-full.
+//     verify-ca and verify-full, and refused with disable, allow, prefer or
+//     an unset sslmode.
 func NewConnection(dbConfigFilePath string) (*gorm.DB, error) {
 	config, err := readConfig(dbConfigFilePath)
 	if err != nil {
@@ -107,11 +108,20 @@ func readConfig(dbConfigFilePath string) (*config, error) {
 	return &c, nil
 }
 
-// validateSSL checks sslmode against the libpq set and requires a root
-// certificate for the modes that verify the server certificate.
+// validateSSL checks sslmode against the libpq set, requires a root
+// certificate for the modes that verify the server certificate, and refuses a
+// root certificate with a mode that does not use it. pgx reads sslrootcert
+// before sslmode: "system" switches any mode to verify-full, and a CA path is
+// read even for disable, so a missing file would fail every connection.
 func (c *config) validateSSL() error {
 	switch c.SSLMode {
-	case "", sslModeDisable, sslModeAllow, sslModePrefer, sslModeRequire:
+	case "", sslModeDisable, sslModeAllow, sslModePrefer:
+		if c.SSLRootCert != "" {
+			return fmt.Errorf("sslrootcert needs sslmode %s, %s or %s, got sslmode %q",
+				sslModeRequire, sslModeVerifyCA, sslModeVerifyFull, c.SSLMode)
+		}
+		return nil
+	case sslModeRequire:
 		return nil
 	case sslModeVerifyCA, sslModeVerifyFull:
 		if c.SSLRootCert == "" {

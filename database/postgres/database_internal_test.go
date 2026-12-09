@@ -100,6 +100,36 @@ func TestReadConfig_SSLOptions(t *testing.T) {
 			extra:   "  sslmode: verify-ca\n",
 			wantErr: `sslmode "verify-ca" requires sslrootcert`,
 		},
+		{
+			name:        "require with root cert",
+			extra:       "  sslmode: require\n  sslrootcert: /etc/ssl/certs/rds-global-bundle.pem\n",
+			wantMode:    "require",
+			wantRootCrt: "/etc/ssl/certs/rds-global-bundle.pem",
+		},
+		{
+			// pgx reads sslrootcert before sslmode, and "system" switches
+			// it to verify-full, so the plaintext warning would be wrong.
+			name:    "a root cert with sslmode unset",
+			extra:   "  sslrootcert: system\n",
+			wantErr: `sslrootcert needs sslmode require, verify-ca or verify-full, got sslmode ""`,
+		},
+		{
+			// pgx reads the CA file even for disable, so a missing file
+			// would fail every connection.
+			name:    "a root cert with disable",
+			extra:   "  sslmode: disable\n  sslrootcert: /ca.pem\n",
+			wantErr: `sslrootcert needs sslmode require, verify-ca or verify-full, got sslmode "disable"`,
+		},
+		{
+			name:    "a root cert with prefer",
+			extra:   "  sslmode: prefer\n  sslrootcert: /ca.pem\n",
+			wantErr: `sslrootcert needs sslmode require, verify-ca or verify-full, got sslmode "prefer"`,
+		},
+		{
+			name:    "a root cert with allow",
+			extra:   "  sslmode: allow\n  sslrootcert: /ca.pem\n",
+			wantErr: `sslrootcert needs sslmode require, verify-ca or verify-full, got sslmode "allow"`,
+		},
 	}
 
 	for _, tt := range tests {
