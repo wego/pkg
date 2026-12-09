@@ -2,7 +2,7 @@ module github.com/wego/pkg/http/binding
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/gin-gonic/gin v1.12.0

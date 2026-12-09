@@ -2,7 +2,7 @@ module github.com/wego/pkg/retry
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/eapache/go-resiliency v1.7.0

@@ -2,7 +2,7 @@ module github.com/wego/pkg/common
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/Ardesco/credit-card-generator v0.0.0-20201208233833-a7202c328b75

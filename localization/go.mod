@@ -2,7 +2,7 @@ module github.com/wego/pkg/localization
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/nicksnyder/go-i18n/v2 v2.5.1

@@ -2,7 +2,7 @@ module github.com/wego/pkg/secretsmanager
 
 go 1.26.0
 
-toolchain go1.26.10
+toolchain go1.27.4
 
 require (
 	github.com/pkg/browser v0.0.0-20240102092130-5ac0b6a4141c
