@@ -27,7 +27,8 @@ var (
 	// ErrUnknownKeyID means a token's kid is not in the key set.
 	ErrUnknownKeyID = errors.New("jws: unknown key ID")
 	// ErrInvalidToken means a token given to KeySet.ParseJWT is not a compact
-	// JWS, or its "typ" header does not say JWT.
+	// JWS or its "typ" header does not say JWT, or a token checked against a
+	// KeySet has a "crit" header.
 	ErrInvalidToken = errors.New("jws: invalid token")
 	// ErrAlgorithmMismatch means a token's alg header differs from the
 	// algorithm registered for its kid.

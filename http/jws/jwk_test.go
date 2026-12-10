@@ -1,8 +1,12 @@
 package jws_test
 
 import (
+	"bytes"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"log/slog"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -58,7 +62,12 @@ func Test_PrivateJWK_RoundTrip(t *testing.T) {
 
 	jwk, err := jws.NewPrivateJWK("k2", key)
 	require.NoError(t, err)
-	assert.Equal(t, b64(key.Bytes()), jwk.Priv, "priv is the 32-byte seed")
+	assert.True(t, jwk.HasPrivateKey())
+	var members map[string]string
+	encoded, err := json.Marshal(jwk)
+	require.NoError(t, err)
+	require.NoError(t, json.Unmarshal(encoded, &members))
+	assert.Equal(t, b64(key.Bytes()), members["priv"], "priv is the 32-byte seed")
 
 	raw, err := json.Marshal(jwk)
 	require.NoError(t, err)
@@ -74,7 +83,8 @@ func Test_PrivateJWK_RoundTrip(t *testing.T) {
 	assert.True(t, key.PublicKey().Equal(pub))
 
 	public := parsed.Public()
-	assert.Empty(t, public.Priv)
+	assert.False(t, public.HasPrivateKey())
+	assert.True(t, parsed.HasPrivateKey(), "Public leaves the original private")
 	assert.Equal(t, parsed.Public().Pub, jwk.Pub)
 }
 
@@ -90,6 +100,40 @@ func Test_JWK_String_RedactsPrivateKey(t *testing.T) {
 		out := fmt.Sprintf(format, jwk)
 		assert.NotContains(t, out, seed, format)
 		assert.Contains(t, out, "k3", format)
+	}
+}
+
+// Test_JWK_RedactsPrivateKeyEverywhere pins that the seed stays out of every
+// fmt verb, out of a struct that holds the JWK in an unexported field (where
+// fmt cannot call its methods), and out of slog handlers.
+func Test_JWK_RedactsPrivateKeyEverywhere(t *testing.T) {
+	key, err := jws.GenerateKey(jws.MLDSA65)
+	require.NoError(t, err)
+	jwk, err := jws.NewPrivateJWK("k4", key)
+	require.NoError(t, err)
+	seed := b64(key.Bytes())
+	leaks := func(out string) bool {
+		return strings.Contains(out, seed) || strings.Contains(out, hex.EncodeToString([]byte(seed)))
+	}
+
+	type holder struct {
+		name string
+		key  jws.JWK
+	}
+	for _, format := range []string{"%v", "%+v", "%#v", "%s", "%d", "%x", "%q"} {
+		assert.False(t, leaks(fmt.Sprintf(format, jwk)), "direct %s", format)
+		assert.False(t, leaks(fmt.Sprintf(format, holder{name: "h", key: jwk})), "unexported field %s", format)
+		assert.False(t, leaks(fmt.Sprintf(format, &jwk)), "pointer %s", format)
+	}
+
+	for name, newHandler := range map[string]func(*bytes.Buffer) slog.Handler{
+		"json": func(b *bytes.Buffer) slog.Handler { return slog.NewJSONHandler(b, nil) },
+		"text": func(b *bytes.Buffer) slog.Handler { return slog.NewTextHandler(b, nil) },
+	} {
+		var out bytes.Buffer
+		slog.New(newHandler(&out)).Info("key loaded", "jwk", jwk)
+		assert.False(t, leaks(out.String()), "slog %s handler: %s", name, out.String())
+		assert.Contains(t, out.String(), "k4", "slog %s handler", name)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"fmt"
 	"sort"
 	"strings"
@@ -30,7 +31,8 @@ type Key struct {
 }
 
 // Sign signs payload as a compact JWS and puts key.ID in the protected "kid"
-// header.
+// header. A jwk.Key with its own kid must use key.ID as that kid: jwx would
+// put the jwk.Key's kid in the header instead.
 func Sign(payload []byte, key Key) ([]byte, error) {
 	hdrs, err := protectedHeaders(key)
 	if err != nil {
@@ -40,7 +42,8 @@ func Sign(payload []byte, key Key) ([]byte, error) {
 }
 
 // SignJWT signs tok as a compact JWT and puts key.ID in the protected "kid"
-// header. The "typ" header is "JWT".
+// header. The "typ" header is "JWT". A jwk.Key with its own kid must use
+// key.ID as that kid, as for Sign.
 func SignJWT(tok jwt.Token, key Key) ([]byte, error) {
 	hdrs, err := protectedHeaders(key)
 	if err != nil {
@@ -56,6 +59,12 @@ func protectedHeaders(key Key) (jwxjws.Headers, error) {
 	if key.ID == "" {
 		return nil, fmt.Errorf("%w: signing key has no ID", ErrMissingKeyID)
 	}
+	if k, ok := key.Key.(jwk.Key); ok {
+		if kid := k.KeyID(); kid != "" && kid != key.ID {
+			return nil, fmt.Errorf("%w: jwk.Key has kid %q, signing key ID is %q",
+				ErrKeyMismatch, truncate(kid, maxQuotedKeyID), truncate(key.ID, maxQuotedKeyID))
+		}
+	}
 	hdrs := jwxjws.NewHeaders()
 	if err := hdrs.Set(jwxjws.KeyIDKey, key.ID); err != nil {
 		return nil, err
@@ -64,7 +73,8 @@ func protectedHeaders(key Key) (jwxjws.Headers, error) {
 }
 
 // KeySet holds verification keys indexed by kid. It is immutable and safe for
-// concurrent use. It implements jws.KeyProvider, so it also works with
+// concurrent use: it keeps its own copy of each public key, and Key returns
+// another copy. It implements jws.KeyProvider, so it also works with
 // jws.WithKeyProvider and jwt.WithKeyProvider.
 type KeySet struct {
 	keys       map[string]Key
@@ -119,10 +129,20 @@ func NewKeySet(keys []Key, opts ...KeySetOption) (*KeySet, error) {
 	return s, nil
 }
 
-// Key returns the key registered for kid. Its Key field is a public key.
+// Key returns the key registered for kid. Its Key field is a copy of the
+// public key, so changing it does not change the set.
 func (s *KeySet) Key(kid string) (Key, bool) {
 	k, ok := s.keys[kid]
-	return k, ok
+	if !ok {
+		return Key{}, false
+	}
+	pub, err := copyPublicKey(k.Key)
+	if err != nil {
+		// Unreachable: NewKeySet stored a key that copies.
+		return Key{}, false
+	}
+	k.Key = pub
+	return k, true
 }
 
 // KeyIDs returns the key IDs in the set, sorted.
@@ -138,8 +158,14 @@ func (s *KeySet) KeyIDs() []string {
 // FetchKeys implements jws.KeyProvider. It reads "kid" and "alg" from the
 // protected header only, picks the key for that kid (or the default key when
 // there is no kid), and refuses a token whose alg differs from that key's.
+// It also refuses a token with a "crit" header: this package understands no
+// header extension, and RFC 7515, section 4.1.11 says to reject a token that
+// marks one critical. jwx does not check "crit" itself.
 func (s *KeySet) FetchKeys(_ context.Context, sink jwxjws.KeySink, sig *jwxjws.Signature, _ *jwxjws.Message) error {
 	hdr := sig.ProtectedHeaders()
+	if _, present := hdr.Get(jwxjws.CriticalKey); present {
+		return fmt.Errorf("%w: unsupported critical header", ErrInvalidToken)
+	}
 	kid := hdr.KeyID()
 	// A present but empty kid is looked up as "" and fails; only an absent
 	// kid falls back to the default key.
@@ -242,7 +268,7 @@ func verificationKey(alg jwa.SignatureAlgorithm, key any) (any, error) {
 		if err := checkParameters(alg, pub); err != nil {
 			return nil, err
 		}
-		return pub, nil
+		return copyPublicKey(pub)
 	case jwa.ES256, jwa.ES384, jwa.ES512:
 		return ecdsaPublicKey(alg, key)
 	default:
@@ -258,7 +284,7 @@ var ecdsaCurves = map[jwa.SignatureAlgorithm]elliptic.Curve{
 
 // ecdsaPublicKey accepts an ECDSA private or public key, raw or as a jwk.Key,
 // checks its curve against alg and its point, and returns a copy of the
-// public key that shares no memory with a private key.
+// public key that shares no memory with the caller's key.
 func ecdsaPublicKey(alg jwa.SignatureAlgorithm, key any) (*ecdsa.PublicKey, error) {
 	if k, ok := key.(jwk.Key); ok {
 		if keyAlg := k.Algorithm().String(); keyAlg != "" && keyAlg != alg.String() {
@@ -271,29 +297,46 @@ func ecdsaPublicKey(alg jwa.SignatureAlgorithm, key any) (*ecdsa.PublicKey, erro
 		key = raw
 	}
 
-	var pub ecdsa.PublicKey
+	var pub *ecdsa.PublicKey
 	switch k := key.(type) {
 	case *ecdsa.PublicKey:
-		if k != nil {
-			pub = *k
-		}
+		pub = k
 	case *ecdsa.PrivateKey:
 		if k != nil {
-			pub = k.PublicKey
+			pub = &k.PublicKey
 		}
 	default:
 		return nil, fmt.Errorf("%w: %s needs an ECDSA key, got %T", ErrUnsupportedKey, alg, key)
 	}
-	if pub.Curve == nil || pub.X == nil || pub.Y == nil {
+	if pub == nil || pub.Curve == nil || pub.X == nil || pub.Y == nil {
 		return nil, fmt.Errorf("%w: %s key has no curve point", ErrUnsupportedKey, alg)
 	}
 	if pub.Curve != ecdsaCurves[alg] {
 		return nil, fmt.Errorf("%w: %s needs curve %s", ErrKeyMismatch, alg, ecdsaCurves[alg].Params().Name)
 	}
-	if _, err := pub.ECDH(); err != nil {
+	cp, err := copyPublicKey(pub)
+	if err != nil {
 		return nil, fmt.Errorf("%w: %s key: %w", ErrUnsupportedKey, alg, err)
 	}
-	return &pub, nil
+	return cp.(*ecdsa.PublicKey), nil
+}
+
+// copyPublicKey returns a deep copy of an *ecdsa.PublicKey or *mldsa.PublicKey,
+// rebuilt from its encoding so it shares no memory with key. For ECDSA the
+// round trip also checks that the point is on the curve.
+func copyPublicKey(key any) (any, error) {
+	switch k := key.(type) {
+	case *ecdsa.PublicKey:
+		raw, err := k.Bytes()
+		if err != nil {
+			return nil, err
+		}
+		return ecdsa.ParseUncompressedPublicKey(k.Curve, raw)
+	case *mldsa.PublicKey:
+		return mldsa.NewPublicKey(k.Parameters(), k.Bytes())
+	default:
+		return nil, fmt.Errorf("%w: cannot copy %T", ErrUnsupportedKey, key)
+	}
 }
 
 func truncate(s string, n int) string {

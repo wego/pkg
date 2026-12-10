@@ -301,6 +301,98 @@ func Test_KeySet_StoresPublicKeysOnly(t *testing.T) {
 	assert.ElementsMatch(t, []string{"es-1", "pq-1"}, set.KeyIDs())
 }
 
+// Test_KeySet_KeysAreCopies pins that the set shares no key memory with its
+// callers: changing the key given to NewKeySet, or the key that Key returns,
+// does not let another key's token verify.
+func Test_KeySet_KeysAreCopies(t *testing.T) {
+	f := newKeyFixture(t)
+	otherEC, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	require.NoError(t, err)
+	otherPQ, err := jws.GenerateKey(jws.MLDSA65)
+	require.NoError(t, err)
+
+	tokenBy := func(t *testing.T, kid string, alg jwa.SignatureAlgorithm, key any) []byte {
+		t.Helper()
+		signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: kid, Algorithm: alg, Key: key})
+		require.NoError(t, err)
+		return signed
+	}
+
+	t.Run("changing the caller's ECDSA key", func(t *testing.T) {
+		callerKey := &ecdsa.PublicKey{Curve: f.es512.Curve, X: new(big.Int).Set(f.es512.X), Y: new(big.Int).Set(f.es512.Y)}
+		set, err := jws.NewKeySet([]jws.Key{{ID: "es-1", Algorithm: jwa.ES512, Key: callerKey}})
+		require.NoError(t, err)
+
+		callerKey.X.Set(otherEC.X)
+		callerKey.Y.Set(otherEC.Y)
+
+		_, err = set.ParseJWT(tokenBy(t, "es-1", jwa.ES512, otherEC), parseOpts()...)
+		assert.Error(t, err, "a token by another key must not verify")
+		_, err = set.ParseJWT(tokenBy(t, "es-1", jwa.ES512, f.es512), parseOpts()...)
+		assert.NoError(t, err, "the registered key still verifies")
+	})
+
+	t.Run("changing the ECDSA key that Key returns", func(t *testing.T) {
+		set := f.keySet(t)
+		k, ok := set.Key("es-1")
+		require.True(t, ok)
+
+		*k.Key.(*ecdsa.PublicKey) = otherEC.PublicKey
+
+		_, err := set.ParseJWT(tokenBy(t, "es-1", jwa.ES512, otherEC), parseOpts()...)
+		assert.Error(t, err, "a token by another key must not verify")
+		_, err = set.ParseJWT(tokenBy(t, "es-1", jwa.ES512, f.es512), parseOpts()...)
+		assert.NoError(t, err, "the registered key still verifies")
+	})
+
+	t.Run("changing the ML-DSA key that Key returns", func(t *testing.T) {
+		set := f.keySet(t)
+		k, ok := set.Key("pq-1")
+		require.True(t, ok)
+
+		*k.Key.(*mldsa.PublicKey) = *otherPQ.PublicKey()
+
+		_, err := set.ParseJWT(tokenBy(t, "pq-1", jws.MLDSA65, otherPQ), parseOpts()...)
+		assert.Error(t, err, "a token by another key must not verify")
+		_, err = set.ParseJWT(tokenBy(t, "pq-1", jws.MLDSA65, f.mldsa65), parseOpts()...)
+		assert.NoError(t, err, "the registered key still verifies")
+	})
+
+	t.Run("changing the caller's ML-DSA key", func(t *testing.T) {
+		callerKey, err := jws.NewPublicKey(jws.MLDSA65, f.mldsa65.PublicKey().Bytes())
+		require.NoError(t, err)
+		set, err := jws.NewKeySet([]jws.Key{{ID: "pq-1", Algorithm: jws.MLDSA65, Key: callerKey}})
+		require.NoError(t, err)
+
+		*callerKey = *otherPQ.PublicKey()
+
+		_, err = set.ParseJWT(tokenBy(t, "pq-1", jws.MLDSA65, otherPQ), parseOpts()...)
+		assert.Error(t, err, "a token by another key must not verify")
+	})
+}
+
+// Test_KeySet_RefusesCriticalHeader pins RFC 7515, section 4.1.11: no
+// extension is understood, so a token that lists any "crit" header fails.
+func Test_KeySet_RefusesCriticalHeader(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+	claims, err := json.Marshal(newToken(t, time.Now().Add(time.Minute)))
+	require.NoError(t, err)
+
+	hdrs := jwxjws.NewHeaders()
+	require.NoError(t, hdrs.Set(jwxjws.KeyIDKey, "pq-1"))
+	require.NoError(t, hdrs.Set(jwxjws.TypeKey, "JWT"))
+	require.NoError(t, hdrs.Set(jwxjws.CriticalKey, []string{"zzz"}))
+	require.NoError(t, hdrs.Set("zzz", "x"))
+	signed, err := jwxjws.Sign(claims, jwxjws.WithKey(jws.MLDSA65, f.mldsa65, jwxjws.WithProtectedHeaders(hdrs)))
+	require.NoError(t, err)
+
+	_, err = set.Verify(signed)
+	assert.ErrorIs(t, err, jws.ErrInvalidToken, "Verify")
+	_, err = set.ParseJWT(signed, parseOpts()...)
+	assert.ErrorIs(t, err, jws.ErrInvalidToken, "ParseJWT")
+}
+
 func Test_NewKeySet_Invalid(t *testing.T) {
 	f := newKeyFixture(t)
 	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -356,6 +448,40 @@ func Test_Sign_Invalid(t *testing.T) {
 
 	_, err = jws.SignJWT(tok, jws.Key{ID: "a", Algorithm: jws.MLDSA87, Key: f.mldsa65})
 	assert.ErrorIs(t, err, jws.ErrKeyMismatch)
+}
+
+// Test_Sign_JWKKeyID pins that the token carries Key.ID as its kid: jwx would
+// put a jwk.Key's own kid in the header instead, so a different one fails.
+func Test_Sign_JWKKeyID(t *testing.T) {
+	f := newKeyFixture(t)
+	tok := newToken(t, time.Now().Add(time.Minute))
+	withKid := func(t *testing.T, kid string) jwk.Key {
+		t.Helper()
+		k, err := jwk.FromRaw(f.es512)
+		require.NoError(t, err)
+		require.NoError(t, k.Set(jwk.KeyIDKey, kid))
+		return k
+	}
+
+	t.Run("a different kid is refused", func(t *testing.T) {
+		key := jws.Key{ID: "es-1", Algorithm: jwa.ES512, Key: withKid(t, "es-2")}
+
+		_, err := jws.SignJWT(tok, key)
+		assert.ErrorIs(t, err, jws.ErrKeyMismatch, "SignJWT")
+		_, err = jws.Sign([]byte("x"), key)
+		assert.ErrorIs(t, err, jws.ErrKeyMismatch, "Sign")
+	})
+
+	t.Run("the same kid or none signs with Key.ID", func(t *testing.T) {
+		for _, kid := range []string{"es-1", ""} {
+			signed, err := jws.SignJWT(tok, jws.Key{ID: "es-1", Algorithm: jwa.ES512, Key: withKid(t, kid)})
+			require.NoError(t, err, kid)
+
+			msg, err := jwxjws.Parse(signed)
+			require.NoError(t, err)
+			assert.Equal(t, "es-1", msg.Signatures()[0].ProtectedHeaders().KeyID(), kid)
+		}
+	})
 }
 
 // signWithKid signs tok with any jwx algorithm and sets the kid header, so tests

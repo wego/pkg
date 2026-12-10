@@ -5,6 +5,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 
 	"github.com/lestrrat-go/jwx/v2/jwa"
 )
@@ -13,18 +15,34 @@ import (
 const KeyTypeAKP = "AKP"
 
 // JWK is an ML-DSA key in the RFC 9964 "AKP" JWK form. Pub is the raw public
-// key and Priv the 32-byte seed, both base64url without padding. Priv is
-// empty for a public key.
+// key, base64url without padding. A private JWK also holds the 32-byte seed
+// ("priv"), which only PrivateKey and json.Marshal give out; HasPrivateKey
+// reports whether it is there.
 //
-// jwx v2 has no AKP key type, so this is a plain struct for encoding/json.
-// Its String and GoString methods leave Priv out, so a JWK printed by fmt
-// or a logger does not show the seed. json.Marshal does write Priv.
+// jwx v2 has no AKP key type, so this is a plain struct with its own JSON
+// methods. The seed sits behind a pointer in an unexported field, and JWK
+// implements fmt.Formatter and slog.LogValuer, so fmt (with any verb, also
+// for a JWK inside another struct) and slog do not show it. json.Marshal
+// writes it, so any JSON encoder given a value that holds a private JWK does
+// too: log the JWK itself or its Public copy.
 type JWK struct {
-	KeyType   string                 `json:"kty"`
-	Algorithm jwa.SignatureAlgorithm `json:"alg"`
-	KeyID     string                 `json:"kid,omitempty"`
-	Pub       string                 `json:"pub"`
-	Priv      string                 `json:"priv,omitempty"`
+	KeyType   string
+	Algorithm jwa.SignatureAlgorithm
+	KeyID     string
+	Pub       string
+
+	// priv is the base64url seed, or nil for a public key. It is never
+	// changed in place, so copies of a JWK may share it.
+	priv *string
+}
+
+// jwkMembers is the JSON form of a JWK.
+type jwkMembers struct {
+	KeyType   string `json:"kty"`
+	Algorithm string `json:"alg"`
+	KeyID     string `json:"kid,omitempty"`
+	Pub       string `json:"pub"`
+	Priv      string `json:"priv,omitempty"`
 }
 
 // NewPublicJWK returns the public JWK of key.
@@ -50,7 +68,8 @@ func NewPrivateJWK(kid string, key *mldsa.PrivateKey) (JWK, error) {
 	if err != nil {
 		return JWK{}, err
 	}
-	jwk.Priv = base64.RawURLEncoding.EncodeToString(key.Bytes())
+	seed := base64.RawURLEncoding.EncodeToString(key.Bytes())
+	jwk.priv = &seed
 	return jwk, nil
 }
 
@@ -83,16 +102,22 @@ func (j JWK) PublicKey() (*mldsa.PublicKey, error) {
 	return pub, nil
 }
 
-// PrivateKey decodes Priv. It returns ErrNoPrivateKey for a public JWK.
+// HasPrivateKey reports whether j holds the private seed.
+func (j JWK) HasPrivateKey() bool {
+	return j.priv != nil
+}
+
+// PrivateKey decodes the private seed. It returns ErrNoPrivateKey for a
+// public JWK.
 func (j JWK) PrivateKey() (*mldsa.PrivateKey, error) {
-	if j.Priv == "" {
+	if j.priv == nil {
 		return nil, ErrNoPrivateKey
 	}
 	pub, err := j.PublicKey()
 	if err != nil {
 		return nil, err
 	}
-	seed, err := base64.RawURLEncoding.Strict().DecodeString(j.Priv)
+	seed, err := base64.RawURLEncoding.Strict().DecodeString(*j.priv)
 	if err != nil {
 		return nil, fmt.Errorf("%w: priv: %w", ErrInvalidJWK, err)
 	}
@@ -114,13 +139,13 @@ func (j *JWK) UnmarshalJSON(data []byte) error {
 	if err := json.Unmarshal(data, &members); err != nil {
 		return err
 	}
-	var alg string
+	var alg, priv string
 	fields := map[string]*string{
 		"kty":  &j.KeyType,
 		"alg":  &alg,
 		"kid":  &j.KeyID,
 		"pub":  &j.Pub,
-		"priv": &j.Priv,
+		"priv": &priv,
 	}
 	for name, dst := range fields {
 		raw, ok := members[name]
@@ -132,27 +157,50 @@ func (j *JWK) UnmarshalJSON(data []byte) error {
 		}
 	}
 	j.Algorithm = jwa.SignatureAlgorithm(alg)
+	j.priv = nil
+	if priv != "" {
+		j.priv = &priv
+	}
 	return nil
 }
 
-// Public returns a copy of j without Priv.
+// MarshalJSON writes the RFC 9964 members, with "priv" for a private JWK.
+func (j JWK) MarshalJSON() ([]byte, error) {
+	m := jwkMembers{KeyType: j.KeyType, Algorithm: j.Algorithm.String(), KeyID: j.KeyID, Pub: j.Pub}
+	if j.priv != nil {
+		m.Priv = *j.priv
+	}
+	return json.Marshal(m)
+}
+
+// Public returns a copy of j without the private seed.
 func (j JWK) Public() JWK {
-	j.Priv = ""
+	j.priv = nil
 	return j
 }
 
 // String describes the key without its private part.
 func (j JWK) String() string {
-	return fmt.Sprintf("JWK{kty:%s alg:%s kid:%q private:%t}", j.KeyType, j.Algorithm, j.KeyID, j.Priv != "")
+	return fmt.Sprintf("JWK{kty:%s alg:%s kid:%q private:%t}", j.KeyType, j.Algorithm, j.KeyID, j.priv != nil)
 }
 
-// GoString keeps %#v from printing Priv.
-func (j JWK) GoString() string {
-	return j.String()
+// Format prints String for every fmt verb, so no verb reaches the seed.
+func (j JWK) Format(f fmt.State, _ rune) {
+	_, _ = io.WriteString(f, j.String())
+}
+
+// LogValue describes the key to slog without its private part.
+func (j JWK) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("kty", j.KeyType),
+		slog.String("alg", j.Algorithm.String()),
+		slog.String("kid", j.KeyID),
+		slog.Bool("private", j.priv != nil),
+	)
 }
 
 func (j JWK) validate() error {
-	if j.Priv != "" {
+	if j.priv != nil {
 		_, err := j.PrivateKey()
 		return err
 	}

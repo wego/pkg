@@ -16,7 +16,8 @@ Needs Go 1.27 or later, for `crypto/mldsa`.
 
 The names, the `AKP` JWK key type and the empty ML-DSA context string come from
 [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html), which registers them
-with IANA. Signing is hedged (randomized), as FIPS 204 recommends. Pre-hash
+with IANA. The tests verify the RFC 9964 Appendix A.1 example JWKs and tokens.
+Signing is hedged (randomized), as FIPS 204 recommends. Pre-hash
 ML-DSA (HashML-DSA) is not supported, because RFC 9964 does not define it.
 
 `DefaultAlgorithm` is `ML-DSA-65`. A forged JWT is only useful while the token
@@ -45,8 +46,11 @@ privJWK, err := jws.NewPrivateJWK("issuer-2027-01", sk) // adds "priv": the seed
 parsed, err := jws.ParseJWK(data)
 ```
 
-jwx v2 has no `AKP` key type, so `JWK` is a plain struct. Its `String` and
-`GoString` methods leave out `priv`. `json.Marshal` writes it.
+jwx v2 has no `AKP` key type, so `JWK` is a plain struct. The seed sits in an
+unexported field: `PrivateKey` decodes it and `HasPrivateKey` reports whether
+it is there. `fmt` with any verb (also for a `JWK` inside another struct) and
+`slog` leave it out. `json.Marshal` writes it, so any JSON encoder given a value
+that holds a private `JWK` writes it too. Log the `JWK` itself or `Public()`.
 
 ## Signing
 
@@ -57,7 +61,9 @@ compact, err := jws.Sign(payload, key)    // compact JWS, protected kid
 ```
 
 Both refuse a key with no ID. `Key` also takes an `*ecdsa.PrivateKey` for
-`ES256`, `ES384` or `ES512`.
+`ES256`, `ES384` or `ES512`, raw or as a `jwk.Key`. A `jwk.Key` with its own
+`kid` must use `Key.ID` as that kid, or signing fails with `ErrKeyMismatch`:
+jwx would put the `jwk.Key`'s kid in the header instead.
 
 ## Verifying with a key set
 
@@ -85,7 +91,11 @@ it skips the two token checks below.
   that do not send a kid yet working during a migration.
 - Only `ES256`, `ES384`, `ES512` and the three ML-DSA algorithms are allowed,
   with a matching curve or parameter set. If you give the set a private key,
-  it keeps only the public key.
+  it keeps only the public key. The set keeps its own copy of each key, and
+  `Key` returns another copy, so changing either never changes the set.
+- A token with a `crit` header fails with `ErrInvalidToken`. No header
+  extension is understood, and RFC 7515, section 4.1.11 says to reject one
+  marked critical. jwx does not check `crit` itself.
 - `ParseJWT` accepts the compact form only. The JWS JSON forms fail with
   `ErrInvalidToken`, so one token has one encoding.
 - `ParseJWT` needs `typ` to be `JWT` (any case, or `application/jwt`) on a
