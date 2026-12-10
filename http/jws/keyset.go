@@ -272,7 +272,8 @@ const MaxTruncation = time.Second
 //     tokens that carry a kid, so a JWS made with Sign for another purpose
 //     cannot pass as a JWT (RFC 8725, section 3.11). A token without a kid,
 //     verified with the default key, may leave "typ" out, as tokens from
-//     issuers that predate this package do.
+//     issuers that predate this package do. Explicitly typed JWTs ("typ"
+//     ending in "+jwt", such as "at+jwt") are not supported and fail.
 func (s *KeySet) ParseJWT(token []byte, opts ...jwt.ValidateOption) (jwt.Token, error) {
 	if !isCanonicalCompact(token) {
 		return nil, fmt.Errorf("%w: not a canonical compact JWS", ErrInvalidToken)

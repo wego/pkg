@@ -1017,3 +1017,44 @@ func Test_KeySet_Verify_RefusesJWT(t *testing.T) {
 	require.NoError(t, err, "another typ")
 	assert.Equal(t, []byte("body"), payload)
 }
+
+// Test_Guards pins guards that no other test reaches: each case fails if its
+// guard is removed (a nil key would panic instead of returning an error).
+func Test_Guards(t *testing.T) {
+	f := newKeyFixture(t)
+
+	t.Run("plain jwx signing with a zero ML-DSA key", func(t *testing.T) {
+		_, err := jwxjws.Sign([]byte("x"), jwxjws.WithKey(jws.MLDSA65, &mldsa.PrivateKey{}))
+		assert.ErrorIs(t, err, jws.ErrUnsupportedKey)
+	})
+
+	t.Run("key set with a typed-nil ML-DSA public key", func(t *testing.T) {
+		_, err := jws.NewKeySet([]jws.Key{{ID: "a", Algorithm: jws.MLDSA65, Key: (*mldsa.PublicKey)(nil)}})
+		assert.ErrorIs(t, err, jws.ErrUnsupportedKey)
+	})
+
+	t.Run("JWK priv with a padding bit set", func(t *testing.T) {
+		priv, err := jws.NewPrivateJWK("k", f.mldsa65)
+		require.NoError(t, err)
+		data, err := json.Marshal(priv)
+		require.NoError(t, err)
+		var fields map[string]string
+		require.NoError(t, json.Unmarshal(data, &fields))
+		fields["priv"] = withPaddingBitSet(t, fields["priv"])
+		data, err = json.Marshal(fields)
+		require.NoError(t, err)
+
+		parsed, err := jws.ParseJWK(data)
+		if err == nil {
+			_, err = parsed.PrivateKey()
+		}
+		assert.ErrorIs(t, err, jws.ErrInvalidJWK)
+	})
+
+	t.Run("JWT with a null payload", func(t *testing.T) {
+		signed, err := signWithHeaders([]byte("null"), jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "JWT"})
+		require.NoError(t, err)
+		_, err = f.keySet(t).ParseJWT(signed, parseOpts()...)
+		assert.ErrorIs(t, err, jws.ErrInvalidToken)
+	})
+}

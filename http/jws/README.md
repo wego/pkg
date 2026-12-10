@@ -132,6 +132,9 @@ the canonical form, JSON-object payload and `typ` checks below.
   also an explicitly typed one ending in `+jwt`, such as `at+jwt`.
   Thus an access token made with `SignJWT` cannot pass as a signed body when
   one key set serves both. Verify JWTs with `ParseJWT`.
+- Explicitly typed JWTs (`typ` ending in `+jwt`, such as RFC 9068 `at+jwt`)
+  are not supported: `ParseJWT` accepts only `JWT` and `application/jwt`, so
+  both methods refuse them with `ErrInvalidToken`.
 - `ParseJWT` needs the payload to be a JSON object that is not itself a JWS
   or JWE in JSON form. Else it fails with `ErrInvalidToken`. Without this,
   `jwt.Parse` would verify a JWS nested in the payload and return the inner
