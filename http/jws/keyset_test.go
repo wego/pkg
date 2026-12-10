@@ -1,6 +1,7 @@
 package jws_test
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
@@ -203,6 +204,20 @@ func Test_KeySet_ExpiredToken(t *testing.T) {
 	require.NoError(t, err)
 
 	_, err = set.ParseJWT(signed, parseOpts()...)
+	assert.ErrorIs(t, err, jwt.ErrTokenExpired())
+}
+
+// A caller cannot drop the default exp, nbf and iat checks: ParseJWT pins
+// jwt.WithResetValidators(false) after the caller's options.
+func Test_KeySet_ResetValidatorsKeepsExpiryCheck(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(-time.Hour)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+	noop := jwt.ValidatorFunc(func(context.Context, jwt.Token) jwt.ValidationError { return nil })
+
+	_, err = set.ParseJWT(signed, append(parseOpts(), jwt.WithResetValidators(true), jwt.WithValidator(noop))...)
 	assert.ErrorIs(t, err, jwt.ErrTokenExpired())
 }
 

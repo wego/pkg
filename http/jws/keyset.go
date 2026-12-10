@@ -186,14 +186,17 @@ func (s *KeySet) ParseJWT(token []byte, opts ...jwt.ValidateOption) (jwt.Token, 
 	if !isCompact(token) {
 		return nil, fmt.Errorf("%w: not a compact JWS", ErrInvalidToken)
 	}
-	parseOpts := make([]jwt.ParseOption, 0, len(opts)+3)
+	parseOpts := make([]jwt.ParseOption, 0, len(opts)+4)
 	for _, opt := range opts {
 		parseOpts = append(parseOpts, opt)
 	}
+	// jwt.Validate keeps the last WithResetValidators it sees, so pinning it
+	// after opts keeps the default exp, nbf and iat checks.
 	parseOpts = append(parseOpts,
 		jwt.WithKeyProvider(typedJWTProvider{set: s}),
 		jwt.WithVerify(true),
 		jwt.WithValidate(true),
+		jwt.WithResetValidators(false),
 	)
 	return jwt.Parse(token, parseOpts...)
 }
