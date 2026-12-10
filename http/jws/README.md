@@ -103,9 +103,12 @@ the canonical form, JSON-object payload and `typ` checks below.
 - The token's `alg` must equal the algorithm registered for its kid, or it
   fails with `ErrAlgorithmMismatch`. This blocks algorithm confusion, such as
   an `HS512` token keyed with a public key.
-- A token with no kid is verified only with the `WithDefaultKeyID` key. Without
-  a default, it fails with `ErrMissingKeyID`. This keeps tokens from issuers
-  that do not send a kid yet working during a migration.
+- A token with no kid is verified only with the `WithDefaultKeyID` key, and
+  only by `ParseJWT`. Without a default, it fails with `ErrMissingKeyID`. This
+  keeps JWTs from issuers that do not send a kid yet working during a
+  migration. `Verify` always fails a token with no kid with `ErrMissingKeyID`,
+  because `Sign` always sets one, so a legacy JWT with no `typ` cannot pass as
+  a signed body.
 - Only `ES256`, `ES384`, `ES512` and the three ML-DSA algorithms are allowed,
   with a matching curve or parameter set. If you give the set a private key,
   it keeps only the public key. The set keeps its own copy of each key, and

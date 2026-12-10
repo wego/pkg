@@ -232,13 +232,19 @@ func (s *KeySet) FetchKeys(_ context.Context, sink jwxjws.KeySink, sig *jwxjws.S
 // string. A token whose "typ" names a JWT is refused, also an explicitly
 // typed one such as "at+jwt" (RFC 9068): verify it with ParseJWT, so an
 // access token cannot pass as a signed body when one KeySet serves both
-// (RFC 8725, section 3.11).
+// (RFC 8725, section 3.11). A token without a kid fails with ErrMissingKeyID:
+// Sign always sets one, and the default key is only for legacy JWTs, which go
+// through ParseJWT, so a JWT that leaves "typ" out cannot pass as a body.
 func (s *KeySet) Verify(compact []byte) ([]byte, error) {
 	if !isCanonicalCompact(compact) {
 		return nil, fmt.Errorf("%w: not a canonical compact JWS", ErrInvalidToken)
 	}
-	if typ, ok := protectedType(compact); !ok || isJWTType(typ) || isExplicitJWTType(typ) {
+	typ, hasKID, ok := protectedTypeAndKID(compact)
+	if !ok || isJWTType(typ) || isExplicitJWTType(typ) {
 		return nil, fmt.Errorf("%w: a JWT goes through ParseJWT", ErrInvalidToken)
+	}
+	if !hasKID {
+		return nil, fmt.Errorf("%w: Verify needs a kid; a legacy JWT goes through ParseJWT", ErrMissingKeyID)
 	}
 	return jwxjws.Verify(compact, jwxjws.WithKeyProvider(s), jwxjws.WithCompact())
 }
@@ -341,23 +347,25 @@ func hasJSONObjectPayload(token []byte) bool {
 	return json.Unmarshal(payload, &claims) == nil && claims != nil
 }
 
-// protectedType returns the "typ" of a canonical compact token's protected
-// header, or "" when it has none. ok is false when the header does not decode
-// to a JSON object or its "typ" is not a string.
-func protectedType(compact []byte) (typ string, ok bool) {
+// protectedTypeAndKID returns the "typ" of a canonical compact token's
+// protected header ("" when it has none) and whether it has a "kid". ok is
+// false when the header does not decode to a JSON object or its "typ" is not
+// a string.
+func protectedTypeAndKID(compact []byte) (typ string, hasKID, ok bool) {
 	raw, err := base64.RawURLEncoding.DecodeString(string(bytes.Split(compact, []byte{'.'})[0]))
 	if err != nil {
-		return "", false
+		return "", false, false
 	}
 	var hdr map[string]json.RawMessage
 	if json.Unmarshal(raw, &hdr) != nil || hdr == nil {
-		return "", false
+		return "", false, false
 	}
+	_, hasKID = hdr["kid"]
 	v, found := hdr["typ"]
 	if !found {
-		return "", true
+		return "", hasKID, true
 	}
-	return typ, json.Unmarshal(v, &typ) == nil
+	return typ, hasKID, json.Unmarshal(v, &typ) == nil
 }
 
 // typedJWTProvider adds the "typ" check of ParseJWT to the set's key selection.

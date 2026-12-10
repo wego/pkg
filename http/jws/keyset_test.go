@@ -241,6 +241,22 @@ func Test_KeySet_MissingKid(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
+	// The default key is for legacy JWTs through ParseJWT. Sign always sets a
+	// kid, so Verify refuses a kid-less token even with no typ: else a legacy
+	// JWT that leaves typ out would pass as a signed body.
+	t.Run("Verify refuses a token without kid", func(t *testing.T) {
+		claims, err := json.Marshal(newToken(t, time.Now().Add(time.Minute)))
+		require.NoError(t, err)
+		untyped, err := jwxjws.Sign(claims, jwxjws.WithKey(jwa.ES512, f.es512))
+		require.NoError(t, err)
+		set := f.keySet(t, jws.WithDefaultKeyID("es-1"))
+
+		_, err = set.Verify(untyped)
+		assert.ErrorIs(t, err, jws.ErrMissingKeyID)
+		_, err = set.ParseJWT(untyped, parseOpts()...)
+		assert.NoError(t, err, "ParseJWT still takes the legacy token")
+	})
+
 	t.Run("default key does not verify another key's token", func(t *testing.T) {
 		pq, err := jwt.Sign(newToken(t, time.Now().Add(time.Minute)), jwt.WithKey(jws.MLDSA65, f.mldsa65))
 		require.NoError(t, err)
