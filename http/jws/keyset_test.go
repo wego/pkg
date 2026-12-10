@@ -10,6 +10,8 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"math/big"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -391,6 +393,133 @@ func Test_KeySet_RefusesCriticalHeader(t *testing.T) {
 	assert.ErrorIs(t, err, jws.ErrInvalidToken, "Verify")
 	_, err = set.ParseJWT(signed, parseOpts()...)
 	assert.ErrorIs(t, err, jws.ErrInvalidToken, "ParseJWT")
+}
+
+// Test_KeySet_RefusesNonCanonicalEncoding pins "one token has one encoding":
+// jwx decodes segments leniently and verifies their re-encoding, so a token
+// rewritten with a newline, "=" padding or non-zero padding bits would still
+// verify. Each segment must be the canonical base64url of its bytes.
+func Test_KeySet_RefusesNonCanonicalEncoding(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+	_, err = set.ParseJWT(signed, parseOpts()...)
+	require.NoError(t, err, "the canonical token verifies")
+	parts := splitCompact(t, signed)
+	join := func(p []string) []byte { return []byte(strings.Join(p, ".")) }
+
+	withNewline := slices.Clone(parts)
+	withNewline[2] = withNewline[2][:100] + "\n" + withNewline[2][100:]
+
+	withPadding := slices.Clone(parts)
+	withPadding[1] += strings.Repeat("=", (4-len(parts[1])%4)%4)
+	if len(parts[1])%4 == 0 {
+		withPadding[1] += "===="
+	}
+
+	withPaddingBits := slices.Clone(parts)
+	padded := -1
+	for i, seg := range parts {
+		if len(seg)%4 != 0 {
+			padded = i
+			break
+		}
+	}
+	require.GreaterOrEqual(t, padded, 0, "a segment with padding bits")
+	withPaddingBits[padded] = withPaddingBitSet(t, parts[padded])
+
+	for name, token := range map[string][]byte{
+		"newline in the signature":       join(withNewline),
+		"= padding on the payload":       join(withPadding),
+		"non-zero padding bits":          join(withPaddingBits),
+		"newline after the token":        append(slices.Clone(signed), '\n'),
+		"standard base64 in the payload": join([]string{parts[0], strings.NewReplacer("-", "+", "_", "/").Replace(parts[1]) + "+", parts[2]}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := set.Verify(token)
+			assert.ErrorIs(t, err, jws.ErrInvalidToken, "Verify")
+			_, err = set.ParseJWT(token, parseOpts()...)
+			assert.ErrorIs(t, err, jws.ErrInvalidToken, "ParseJWT")
+		})
+	}
+}
+
+// Test_KeySet_RefusesUnencodedPayload pins that a "b64" header fails even
+// without "crit": jwx honors "b64": false on its own (RFC 7797).
+func Test_KeySet_RefusesUnencodedPayload(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	hdrs := jwxjws.NewHeaders()
+	require.NoError(t, hdrs.Set(jwxjws.KeyIDKey, "pq-1"))
+	require.NoError(t, hdrs.Set(jwxjws.TypeKey, "JWT"))
+	require.NoError(t, hdrs.Set("b64", false))
+	// "abcd" is also canonical base64url, so only the b64 check refuses it.
+	signed, err := jwxjws.Sign([]byte("abcd"), jwxjws.WithKey(jws.MLDSA65, f.mldsa65, jwxjws.WithProtectedHeaders(hdrs)))
+	require.NoError(t, err)
+	require.Equal(t, "abcd", splitCompact(t, signed)[1])
+
+	_, err = set.Verify(signed)
+	assert.ErrorIs(t, err, jws.ErrInvalidToken, "Verify")
+	_, err = set.ParseJWT(signed, parseOpts()...)
+	assert.ErrorIs(t, err, jws.ErrInvalidToken, "ParseJWT")
+}
+
+// mutatingSink overwrites every ECDSA key it receives with replacement.
+type mutatingSink struct {
+	replacement *ecdsa.PublicKey
+}
+
+func (s mutatingSink) Key(_ jwa.SignatureAlgorithm, key any) {
+	if k, ok := key.(*ecdsa.PublicKey); ok {
+		*k = *s.replacement
+	}
+}
+
+// Test_KeySet_FetchKeysGivesCopies pins that a KeySink cannot change the set
+// through the key FetchKeys hands it.
+func Test_KeySet_FetchKeysGivesCopies(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+	other, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	require.NoError(t, err)
+
+	hdrs := jwxjws.NewHeaders()
+	require.NoError(t, hdrs.Set(jwxjws.KeyIDKey, "es-1"))
+	require.NoError(t, hdrs.Set(jwxjws.AlgorithmKey, jwa.ES512))
+	sig := jwxjws.NewSignature()
+	sig.SetProtectedHeaders(hdrs)
+	require.NoError(t, set.FetchKeys(context.Background(), mutatingSink{replacement: &other.PublicKey}, sig, nil))
+
+	byOther, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "es-1", Algorithm: jwa.ES512, Key: other})
+	require.NoError(t, err)
+	_, err = set.ParseJWT(byOther, parseOpts()...)
+	assert.Error(t, err, "a token by another key must not verify")
+}
+
+// Test_KeySet_CopiesPrivateKeyInput pins the copy for an *ecdsa.PrivateKey
+// given to NewKeySet: changing it afterwards does not change the set.
+func Test_KeySet_CopiesPrivateKeyInput(t *testing.T) {
+	caller, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	require.NoError(t, err)
+	original := &ecdsa.PrivateKey{PublicKey: ecdsa.PublicKey{Curve: caller.Curve, X: new(big.Int).Set(caller.X), Y: new(big.Int).Set(caller.Y)}, D: new(big.Int).Set(caller.D)}
+	other, err := ecdsa.GenerateKey(elliptic.P521(), rand.Reader)
+	require.NoError(t, err)
+	set, err := jws.NewKeySet([]jws.Key{{ID: "es-1", Algorithm: jwa.ES512, Key: caller}})
+	require.NoError(t, err)
+
+	caller.X.Set(other.X)
+	caller.Y.Set(other.Y)
+
+	byOther, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "es-1", Algorithm: jwa.ES512, Key: other})
+	require.NoError(t, err)
+	_, err = set.ParseJWT(byOther, parseOpts()...)
+	assert.Error(t, err, "a token by another key must not verify")
+	byOriginal, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "es-1", Algorithm: jwa.ES512, Key: original})
+	require.NoError(t, err)
+	_, err = set.ParseJWT(byOriginal, parseOpts()...)
+	assert.NoError(t, err, "the registered key still verifies")
 }
 
 func Test_NewKeySet_Invalid(t *testing.T) {

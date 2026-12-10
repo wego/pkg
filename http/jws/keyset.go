@@ -6,6 +6,7 @@ import (
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/mldsa"
+	"encoding/base64"
 	"fmt"
 	"sort"
 	"strings"
@@ -160,11 +161,16 @@ func (s *KeySet) KeyIDs() []string {
 // there is no kid), and refuses a token whose alg differs from that key's.
 // It also refuses a token with a "crit" header: this package understands no
 // header extension, and RFC 7515, section 4.1.11 says to reject a token that
-// marks one critical. jwx does not check "crit" itself.
+// marks one critical. jwx does not check "crit" itself. A "b64" header
+// (RFC 7797 unencoded payload) is refused too, because jwx honors it even
+// without "crit". The sink gets a copy of the key, so it cannot change the set.
 func (s *KeySet) FetchKeys(_ context.Context, sink jwxjws.KeySink, sig *jwxjws.Signature, _ *jwxjws.Message) error {
 	hdr := sig.ProtectedHeaders()
 	if _, present := hdr.Get(jwxjws.CriticalKey); present {
 		return fmt.Errorf("%w: unsupported critical header", ErrInvalidToken)
+	}
+	if _, present := hdr.Get(b64HeaderKey); present {
+		return fmt.Errorf("%w: unsupported b64 header", ErrInvalidToken)
 	}
 	kid := hdr.KeyID()
 	// A present but empty kid is looked up as "" and fails; only an absent
@@ -185,13 +191,21 @@ func (s *KeySet) FetchKeys(_ context.Context, sink jwxjws.KeySink, sig *jwxjws.S
 			ErrAlgorithmMismatch, truncate(alg.String(), maxQuotedKeyID), kid, key.Algorithm)
 	}
 
-	sink.Key(key.Algorithm, key.Key)
+	pub, err := copyPublicKey(key.Key)
+	if err != nil {
+		return err
+	}
+	sink.Key(key.Algorithm, pub)
 	return nil
 }
 
 // Verify verifies a compact JWS against the set and returns its payload.
-// The JSON serializations are refused.
+// The token must be the canonical compact form (see isCanonicalCompact), so
+// one token has one encoding; the JSON serializations are refused.
 func (s *KeySet) Verify(compact []byte) ([]byte, error) {
+	if !isCanonicalCompact(compact) {
+		return nil, fmt.Errorf("%w: not a canonical compact JWS", ErrInvalidToken)
+	}
 	return jwxjws.Verify(compact, jwxjws.WithKeyProvider(s), jwxjws.WithCompact())
 }
 
@@ -202,15 +216,16 @@ func (s *KeySet) Verify(compact []byte) ([]byte, error) {
 // "exp"; add jwt.WithRequiredClaim("exp") for that.
 //
 // On top of what jwt.Parse with the set as key provider does, ParseJWT:
-//   - refuses the JWS JSON serializations, so one token has one encoding;
+//   - accepts only the canonical compact form, so one token has one encoding
+//     (see isCanonicalCompact);
 //   - requires "typ" to be JWT (case-insensitive, "application/jwt" too) on
 //     tokens that carry a kid, so a JWS made with Sign for another purpose
 //     cannot pass as a JWT (RFC 8725, section 3.11). A token without a kid,
 //     verified with the default key, may leave "typ" out, as tokens from
 //     issuers that predate this package do.
 func (s *KeySet) ParseJWT(token []byte, opts ...jwt.ValidateOption) (jwt.Token, error) {
-	if !isCompact(token) {
-		return nil, fmt.Errorf("%w: not a compact JWS", ErrInvalidToken)
+	if !isCanonicalCompact(token) {
+		return nil, fmt.Errorf("%w: not a canonical compact JWS", ErrInvalidToken)
 	}
 	parseOpts := make([]jwt.ParseOption, 0, len(opts)+4)
 	for _, opt := range opts {
@@ -251,10 +266,27 @@ func isJWTType(typ string) bool {
 	return strings.EqualFold(typ, "JWT") || strings.EqualFold(typ, "application/jwt")
 }
 
-// isCompact reports whether token has the three dot-separated parts of a
-// compact JWS. The JSON serializations start with "{".
-func isCompact(token []byte) bool {
-	return bytes.Count(token, []byte{'.'}) == 2 && !bytes.HasPrefix(bytes.TrimSpace(token), []byte{'{'})
+// b64HeaderKey is the RFC 7797 "b64" header, which jwx v2 has no constant for.
+const b64HeaderKey = "b64"
+
+// isCanonicalCompact reports whether token is three dot-separated segments,
+// each the unpadded base64url encoding of its own bytes. jwx decodes segments
+// leniently (it skips newlines and accepts "=" padding and non-zero padding
+// bits) and verifies their re-encoding, so without this check one signed
+// token has many spellings. The JSON serializations fail it, since "{" is not
+// base64url.
+func isCanonicalCompact(token []byte) bool {
+	segments := bytes.Split(token, []byte{'.'})
+	if len(segments) != 3 {
+		return false
+	}
+	for _, seg := range segments {
+		decoded, err := base64.RawURLEncoding.DecodeString(string(seg))
+		if err != nil || base64.RawURLEncoding.EncodeToString(decoded) != string(seg) {
+			return false
+		}
+	}
+	return true
 }
 
 // verificationKey checks that key fits alg and returns its public key.

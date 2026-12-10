@@ -92,12 +92,18 @@ it skips the two token checks below.
 - Only `ES256`, `ES384`, `ES512` and the three ML-DSA algorithms are allowed,
   with a matching curve or parameter set. If you give the set a private key,
   it keeps only the public key. The set keeps its own copy of each key, and
-  `Key` returns another copy, so changing either never changes the set.
+  `Key` and `FetchKeys` hand out other copies, so changing any of them never
+  changes the set.
 - A token with a `crit` header fails with `ErrInvalidToken`. No header
   extension is understood, and RFC 7515, section 4.1.11 says to reject one
-  marked critical. jwx does not check `crit` itself.
-- `ParseJWT` accepts the compact form only. The JWS JSON forms fail with
-  `ErrInvalidToken`, so one token has one encoding.
+  marked critical. jwx does not check `crit` itself. A `b64` header (RFC 7797
+  unencoded payload) fails too, because jwx honors it even without `crit`.
+- `Verify` and `ParseJWT` accept the canonical compact form only: each of the
+  three segments must be the unpadded base64url encoding of its bytes. A
+  newline, `=` padding or non-zero padding bits fail with `ErrInvalidToken`,
+  and so do the JWS JSON forms. jwx alone would accept those spellings, so
+  without this check one token would have many encodings, and a replay or
+  revocation store keyed on the token string could be bypassed.
 - `ParseJWT` needs `typ` to be `JWT` (any case, or `application/jwt`) on a
   token with a kid. Else it fails with `ErrInvalidToken`. Thus a JWS made with
   `Sign` for another purpose cannot pass as a JWT (RFC 8725, section 3.11). A
