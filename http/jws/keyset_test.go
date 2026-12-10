@@ -937,3 +937,51 @@ func jwkWithAlg(t *testing.T, key *ecdsa.PrivateKey, alg jwa.SignatureAlgorithm)
 	require.NoError(t, k.Set(jwk.AlgorithmKey, alg))
 	return k
 }
+
+// Test_Sign_RefusesKeysAKeySetRefuses pins that Sign and SignJWT make the same
+// key check as NewKeySet, so nothing signs a token every KeySet refuses.
+func Test_Sign_RefusesKeysAKeySetRefuses(t *testing.T) {
+	p384, err := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
+	require.NoError(t, err)
+
+	tests := []struct {
+		name string
+		key  jws.Key
+		want error
+	}{
+		{name: "P-384 key labelled ES256", key: jws.Key{ID: "a", Algorithm: jwa.ES256, Key: p384}, want: jws.ErrKeyMismatch},
+		{name: "HS256 secret", key: jws.Key{ID: "a", Algorithm: jwa.HS256, Key: []byte("secret")}, want: jws.ErrUnsupportedAlgorithm},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := jws.Sign([]byte("payload"), tt.key)
+			assert.ErrorIs(t, err, tt.want, "Sign")
+			_, err = jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), tt.key)
+			assert.ErrorIs(t, err, tt.want, "SignJWT")
+		})
+	}
+}
+
+// Test_KeySet_Verify_RefusesJWT pins that Verify refuses a token typed as a
+// JWT, so an access token cannot pass as a signed body when one KeySet serves
+// both (RFC 8725, section 3.11). A JWT goes through ParseJWT.
+func Test_KeySet_Verify_RefusesJWT(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+	_, err = set.Verify(signed)
+	assert.ErrorIs(t, err, jws.ErrInvalidToken, "SignJWT token")
+
+	typed, err := signWithHeaders([]byte("body"), jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "application/jwt"})
+	require.NoError(t, err)
+	_, err = set.Verify(typed)
+	assert.ErrorIs(t, err, jws.ErrInvalidToken, "typ application/jwt")
+
+	other, err := signWithHeaders([]byte("body"), jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "example+jws"})
+	require.NoError(t, err)
+	payload, err := set.Verify(other)
+	require.NoError(t, err, "another typ")
+	assert.Equal(t, []byte("body"), payload)
+}

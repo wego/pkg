@@ -36,7 +36,8 @@ type Key struct {
 
 // Sign signs payload as a compact JWS and puts key.ID in the protected "kid"
 // header. A jwk.Key with its own kid must use key.ID as that kid: jwx would
-// put the jwk.Key's kid in the header instead.
+// put the jwk.Key's kid in the header instead. The key must pass the check
+// NewKeySet makes, else Sign fails with that error.
 func Sign(payload []byte, key Key) ([]byte, error) {
 	hdrs, err := protectedHeaders(key)
 	if err != nil {
@@ -64,6 +65,11 @@ func protectedHeaders(key Key) (jwxjws.Headers, error) {
 		return nil, fmt.Errorf("%w: signing key has no ID", ErrMissingKeyID)
 	}
 	if err := checkJWKKeyID(key); err != nil {
+		return nil, err
+	}
+	// The same check NewKeySet makes, so nothing signs a token that every
+	// KeySet refuses (a mislabelled curve, a symmetric algorithm).
+	if _, err := verificationKey(key.Algorithm, key.Key); err != nil {
 		return nil, err
 	}
 	hdrs := jwxjws.NewHeaders()
@@ -223,10 +229,15 @@ func (s *KeySet) FetchKeys(_ context.Context, sink jwxjws.KeySink, sig *jwxjws.S
 // ECDSA token has two: (r, N-s) verifies too, and refusing high-S would
 // reject valid tokens, because Go's ecdsa.Sign does not normalize s. Key a
 // replay or revocation store on "jti" or the decoded claims, not the token
-// string.
+// string. A token whose "typ" names a JWT is refused: verify it with
+// ParseJWT, so an access token cannot pass as a signed body when one KeySet
+// serves both (RFC 8725, section 3.11).
 func (s *KeySet) Verify(compact []byte) ([]byte, error) {
 	if !isCanonicalCompact(compact) {
 		return nil, fmt.Errorf("%w: not a canonical compact JWS", ErrInvalidToken)
+	}
+	if typ, ok := protectedType(compact); !ok || isJWTType(typ) {
+		return nil, fmt.Errorf("%w: a JWT goes through ParseJWT", ErrInvalidToken)
 	}
 	return jwxjws.Verify(compact, jwxjws.WithKeyProvider(s), jwxjws.WithCompact())
 }
@@ -326,6 +337,25 @@ func hasJSONObjectPayload(token []byte) bool {
 	}
 	var claims map[string]json.RawMessage
 	return json.Unmarshal(payload, &claims) == nil && claims != nil
+}
+
+// protectedType returns the "typ" of a canonical compact token's protected
+// header, or "" when it has none. ok is false when the header does not decode
+// to a JSON object or its "typ" is not a string.
+func protectedType(compact []byte) (typ string, ok bool) {
+	raw, err := base64.RawURLEncoding.DecodeString(string(bytes.Split(compact, []byte{'.'})[0]))
+	if err != nil {
+		return "", false
+	}
+	var hdr map[string]json.RawMessage
+	if json.Unmarshal(raw, &hdr) != nil || hdr == nil {
+		return "", false
+	}
+	v, found := hdr["typ"]
+	if !found {
+		return "", true
+	}
+	return typ, json.Unmarshal(v, &typ) == nil
 }
 
 // typedJWTProvider adds the "typ" check of ParseJWT to the set's key selection.

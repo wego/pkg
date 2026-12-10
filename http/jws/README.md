@@ -70,6 +70,9 @@ Both refuse a key with no ID. `Key` also takes an `*ecdsa.PrivateKey` for
 `kid` must use `Key.ID` as that kid, or signing fails with `ErrKeyMismatch`:
 jwx would put the `jwk.Key`'s kid in the header instead. `NewKeySet` applies
 the same rule, so a rotation typo cannot register a key under another kid.
+Signing also makes the key check that `NewKeySet` makes, so a key on the
+wrong curve for its algorithm, or a symmetric algorithm such as `HS256`, fails
+instead of signing a token that every key set refuses.
 
 ## Verifying with a key set
 
@@ -123,6 +126,9 @@ the canonical form, JSON-object payload and `typ` checks below.
   token with a kid. Else it fails with `ErrInvalidToken`. Thus a JWS made with
   `Sign` for another purpose cannot pass as a JWT (RFC 8725, section 3.11). A
   token with no kid can leave out `typ`, as tokens from older issuers do.
+- `Verify` refuses a token whose `typ` names a JWT, with `ErrInvalidToken`.
+  Thus an access token made with `SignJWT` cannot pass as a signed body when
+  one key set serves both. Verify JWTs with `ParseJWT`.
 - `ParseJWT` needs the payload to be a JSON object that is not itself a JWS
   or JWE in JSON form. Else it fails with `ErrInvalidToken`. Without this,
   `jwt.Parse` would verify a JWS nested in the payload and return the inner
