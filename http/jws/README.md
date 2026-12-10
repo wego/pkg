@@ -101,9 +101,12 @@ it skips the two token checks below.
 - `Verify` and `ParseJWT` accept the canonical compact form only: each of the
   three segments must be the unpadded base64url encoding of its bytes. A
   newline, `=` padding or non-zero padding bits fail with `ErrInvalidToken`,
-  and so do the JWS JSON forms. jwx alone would accept those spellings, so
-  without this check one token would have many encodings, and a replay or
-  revocation store keyed on the token string could be bypassed.
+  and so do the JWS JSON forms. jwx alone would accept those spellings.
+  This gives an ML-DSA token one encoding. An ECDSA token (`ES256`, `ES384`,
+  `ES512`) still has two: replacing the signature's `s` with `N - s` gives
+  another valid token. Refusing high-S is not an option, because Go's
+  `ecdsa.Sign` does not normalize `s`. So key a replay or revocation store on
+  the `jti` claim (or other decoded claims), never on the token string.
 - `ParseJWT` needs `typ` to be `JWT` (any case, or `application/jwt`) on a
   token with a kid. Else it fails with `ErrInvalidToken`. Thus a JWS made with
   `Sign` for another purpose cannot pass as a JWT (RFC 8725, section 3.11). A

@@ -200,8 +200,12 @@ func (s *KeySet) FetchKeys(_ context.Context, sink jwxjws.KeySink, sig *jwxjws.S
 }
 
 // Verify verifies a compact JWS against the set and returns its payload.
-// The token must be the canonical compact form (see isCanonicalCompact), so
-// one token has one encoding; the JSON serializations are refused.
+// The token must be the canonical compact form (see isCanonicalCompact); the
+// JSON serializations are refused. An ML-DSA token then has one encoding. An
+// ECDSA token has two: (r, N-s) verifies too, and refusing high-S would
+// reject valid tokens, because Go's ecdsa.Sign does not normalize s. Key a
+// replay or revocation store on "jti" or the decoded claims, not the token
+// string.
 func (s *KeySet) Verify(compact []byte) ([]byte, error) {
 	if !isCanonicalCompact(compact) {
 		return nil, fmt.Errorf("%w: not a canonical compact JWS", ErrInvalidToken)
@@ -216,8 +220,9 @@ func (s *KeySet) Verify(compact []byte) ([]byte, error) {
 // "exp"; add jwt.WithRequiredClaim("exp") for that.
 //
 // On top of what jwt.Parse with the set as key provider does, ParseJWT:
-//   - accepts only the canonical compact form, so one token has one encoding
-//     (see isCanonicalCompact);
+//   - accepts only the canonical compact form (see isCanonicalCompact), so
+//     an ML-DSA token has one encoding; an ECDSA token stays malleable (see
+//     Verify), so key a replay store on "jti", not the token string;
 //   - requires "typ" to be JWT (case-insensitive, "application/jwt" too) on
 //     tokens that carry a kid, so a JWS made with Sign for another purpose
 //     cannot pass as a JWT (RFC 8725, section 3.11). A token without a kid,
@@ -273,8 +278,8 @@ const b64HeaderKey = "b64"
 // each the unpadded base64url encoding of its own bytes. jwx decodes segments
 // leniently (it skips newlines and accepts "=" padding and non-zero padding
 // bits) and verifies their re-encoding, so without this check one signed
-// token has many spellings. The JSON serializations fail it, since "{" is not
-// base64url.
+// token has many spellings. It does not stop ECDSA signature malleability
+// (see Verify). The JSON serializations fail it, since "{" is not base64url.
 func isCanonicalCompact(token []byte) bool {
 	segments := bytes.Split(token, []byte{'.'})
 	if len(segments) != 3 {

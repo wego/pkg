@@ -133,8 +133,11 @@ func (j JWK) PrivateKey() (*mldsa.PrivateKey, error) {
 
 // UnmarshalJSON decodes the JWK members by their exact names. encoding/json
 // would otherwise also match "KTY" or "Pub", but JWK member names are
-// case-sensitive (RFC 7517, section 4). Unknown members are ignored.
+// case-sensitive (RFC 7517, section 4). Unknown members are ignored. It
+// clears j first, so nothing of a key decoded into j before survives, and it
+// refuses a present but empty "priv": RFC 9964 needs the 32-byte seed there.
 func (j *JWK) UnmarshalJSON(data []byte) error {
+	*j = JWK{}
 	var members map[string]json.RawMessage
 	if err := json.Unmarshal(data, &members); err != nil {
 		return err
@@ -157,8 +160,10 @@ func (j *JWK) UnmarshalJSON(data []byte) error {
 		}
 	}
 	j.Algorithm = jwa.SignatureAlgorithm(alg)
-	j.priv = nil
-	if priv != "" {
+	if _, present := members["priv"]; present {
+		if priv == "" {
+			return fmt.Errorf("%w: empty priv", ErrInvalidJWK)
+		}
 		j.priv = &priv
 	}
 	return nil

@@ -395,7 +395,7 @@ func Test_KeySet_RefusesCriticalHeader(t *testing.T) {
 	assert.ErrorIs(t, err, jws.ErrInvalidToken, "ParseJWT")
 }
 
-// Test_KeySet_RefusesNonCanonicalEncoding pins "one token has one encoding":
+// Test_KeySet_RefusesNonCanonicalEncoding pins the canonical compact form:
 // jwx decodes segments leniently and verifies their re-encoding, so a token
 // rewritten with a newline, "=" padding or non-zero padding bits would still
 // verify. Each segment must be the canonical base64url of its bytes.
@@ -520,6 +520,43 @@ func Test_KeySet_CopiesPrivateKeyInput(t *testing.T) {
 	require.NoError(t, err)
 	_, err = set.ParseJWT(byOriginal, parseOpts()...)
 	assert.NoError(t, err, "the registered key still verifies")
+}
+
+// Test_ZeroValueMLDSAKeys pins that an ML-DSA key with no parameter set is
+// refused like a nil key. crypto/mldsa panics on such a key's Parameters.
+func Test_ZeroValueMLDSAKeys(t *testing.T) {
+	f := newKeyFixture(t)
+
+	t.Run("NewKeySet", func(t *testing.T) {
+		for name, key := range map[string]any{"public": &mldsa.PublicKey{}, "private": &mldsa.PrivateKey{}} {
+			_, err := jws.NewKeySet([]jws.Key{{ID: "pq", Algorithm: jws.MLDSA65, Key: key}})
+			assert.ErrorIs(t, err, jws.ErrUnsupportedKey, name)
+		}
+	})
+
+	t.Run("SignJWT", func(t *testing.T) {
+		_, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "pq", Algorithm: jws.MLDSA65, Key: &mldsa.PrivateKey{}})
+		assert.ErrorIs(t, err, jws.ErrUnsupportedKey)
+	})
+
+	t.Run("AlgorithmOf", func(t *testing.T) {
+		_, err := jws.AlgorithmOf(&mldsa.PublicKey{})
+		assert.ErrorIs(t, err, jws.ErrUnsupportedKey)
+	})
+
+	t.Run("jws.Verify with WithKey", func(t *testing.T) {
+		signed, err := jws.Sign([]byte("x"), jws.Key{ID: "pq", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+		require.NoError(t, err)
+
+		// jwx folds verifier errors into its own verification error.
+		_, err = jwxjws.Verify(signed, jwxjws.WithKey(jws.MLDSA65, &mldsa.PublicKey{}))
+		assert.True(t, jwxjws.IsVerificationError(err), err)
+
+		verifier, err := jwxjws.NewVerifier(jws.MLDSA65)
+		require.NoError(t, err)
+		err = verifier.Verify([]byte("x"), make([]byte, mldsa.MLDSA65SignatureSize), &mldsa.PublicKey{})
+		assert.ErrorIs(t, err, jws.ErrUnsupportedKey)
+	})
 }
 
 func Test_NewKeySet_Invalid(t *testing.T) {
@@ -702,6 +739,51 @@ func Test_KeySet_ParseJWT_Type(t *testing.T) {
 		_, err = set.ParseJWT(signed, parseOpts()...)
 		assert.NoError(t, err)
 	})
+
+	t.Run("token without kid but with a typ other than JWT is refused", func(t *testing.T) {
+		signed, err := signWithHeaders(claims, jwa.ES512, f.es512, map[string]string{"typ": "webhook+jws"})
+		require.NoError(t, err)
+
+		_, err = set.ParseJWT(signed, parseOpts()...)
+		assert.ErrorIs(t, err, jws.ErrInvalidToken)
+	})
+}
+
+// Test_KeySet_ECDSACurves pins the curve each ES algorithm needs: a key on
+// that curve signs and verifies, and a key on another curve is refused.
+func Test_KeySet_ECDSACurves(t *testing.T) {
+	curves := map[jwa.SignatureAlgorithm]elliptic.Curve{
+		jwa.ES256: elliptic.P256(),
+		jwa.ES384: elliptic.P384(),
+		jwa.ES512: elliptic.P521(),
+	}
+	keys := make(map[jwa.SignatureAlgorithm]*ecdsa.PrivateKey, len(curves))
+	for alg, curve := range curves {
+		key, err := ecdsa.GenerateKey(curve, rand.Reader)
+		require.NoError(t, err)
+		keys[alg] = key
+	}
+
+	for alg, key := range keys {
+		t.Run(alg.String()+" round trip", func(t *testing.T) {
+			set, err := jws.NewKeySet([]jws.Key{{ID: "ec", Algorithm: alg, Key: &key.PublicKey}})
+			require.NoError(t, err)
+			signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "ec", Algorithm: alg, Key: key})
+			require.NoError(t, err)
+
+			_, err = set.ParseJWT(signed, parseOpts()...)
+			assert.NoError(t, err)
+		})
+		for otherAlg, other := range keys {
+			if otherAlg == alg {
+				continue
+			}
+			t.Run(alg.String()+" with a "+otherAlg.String()+" curve", func(t *testing.T) {
+				_, err := jws.NewKeySet([]jws.Key{{ID: "ec", Algorithm: alg, Key: &other.PublicKey}})
+				assert.ErrorIs(t, err, jws.ErrKeyMismatch)
+			})
+		}
+	}
 }
 
 // signWithHeaders signs payload as a compact JWS with the given protected headers.

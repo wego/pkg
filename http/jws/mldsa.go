@@ -98,18 +98,20 @@ func NewPublicKey(alg jwa.SignatureAlgorithm, encoded []byte) (*mldsa.PublicKey,
 }
 
 // mldsaPublicKey returns the public key of an ML-DSA private or public key.
+// A nil key, or a zero-value one with no parameter set (crypto/mldsa panics
+// on its Parameters), is refused.
 func mldsaPublicKey(key any) (*mldsa.PublicKey, error) {
 	switch k := key.(type) {
 	case *mldsa.PublicKey:
-		if k != nil {
+		if k != nil && *k != (mldsa.PublicKey{}) {
 			return k, nil
 		}
 	case *mldsa.PrivateKey:
-		if k != nil {
+		if k != nil && *k != (mldsa.PrivateKey{}) {
 			return k.PublicKey(), nil
 		}
 	}
-	return nil, fmt.Errorf("%w: want *mldsa.PrivateKey or *mldsa.PublicKey, got %T", ErrUnsupportedKey, key)
+	return nil, fmt.Errorf("%w: want a non-zero *mldsa.PrivateKey or *mldsa.PublicKey, got %T", ErrUnsupportedKey, key)
 }
 
 // checkParameters fails when key's parameter set is not the one alg names.
@@ -137,8 +139,8 @@ func (s mldsaSigner) Algorithm() jwa.SignatureAlgorithm {
 // signing and the empty context string that RFC 9964 requires.
 func (s mldsaSigner) Sign(payload []byte, key any) ([]byte, error) {
 	sk, ok := key.(*mldsa.PrivateKey)
-	if !ok || sk == nil {
-		return nil, fmt.Errorf("%w: %s signing needs *mldsa.PrivateKey, got %T", ErrUnsupportedKey, s.alg, key)
+	if !ok || sk == nil || *sk == (mldsa.PrivateKey{}) {
+		return nil, fmt.Errorf("%w: %s signing needs a non-zero *mldsa.PrivateKey, got %T", ErrUnsupportedKey, s.alg, key)
 	}
 	if err := checkParameters(s.alg, sk.PublicKey()); err != nil {
 		return nil, err

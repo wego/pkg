@@ -137,6 +137,27 @@ func Test_JWK_RedactsPrivateKeyEverywhere(t *testing.T) {
 	}
 }
 
+// Test_JWK_UnmarshalJSON_Resets pins that decoding into a JWK that already
+// holds a key leaves nothing of the old key, so a reloaded config cannot put
+// a new key under an old kid.
+func Test_JWK_UnmarshalJSON_Resets(t *testing.T) {
+	oldKey, err := jws.GenerateKey(jws.MLDSA65)
+	require.NoError(t, err)
+	newKey, err := jws.GenerateKey(jws.MLDSA44)
+	require.NoError(t, err)
+	jwk, err := jws.NewPrivateJWK("old-kid", oldKey)
+	require.NoError(t, err)
+
+	doc := fmt.Sprintf(`{"alg":"ML-DSA-44","pub":%q}`, b64(newKey.PublicKey().Bytes()))
+	require.NoError(t, json.Unmarshal([]byte(doc), &jwk))
+
+	assert.Empty(t, jwk.KeyType, "kty")
+	assert.Empty(t, jwk.KeyID, "kid")
+	assert.Equal(t, jws.MLDSA44, jwk.Algorithm)
+	assert.Equal(t, b64(newKey.PublicKey().Bytes()), jwk.Pub)
+	assert.False(t, jwk.HasPrivateKey())
+}
+
 func Test_ParseJWK_Invalid(t *testing.T) {
 	key, err := jws.GenerateKey(jws.MLDSA65)
 	require.NoError(t, err)
@@ -159,6 +180,7 @@ func Test_ParseJWK_Invalid(t *testing.T) {
 		{"member names are case-sensitive", fmt.Sprintf(`{"KTY":"AKP","ALG":"ML-DSA-65","PUB":%q}`, pub)},
 		{"standard base64", `{"kty":"AKP","alg":"ML-DSA-65","pub":"+/+/"}`},
 		{"pub for another parameter set", fmt.Sprintf(`{"kty":"AKP","alg":"ML-DSA-44","pub":%q}`, pub)},
+		{"empty priv", fmt.Sprintf(`{"kty":"AKP","alg":"ML-DSA-65","pub":%q,"priv":""}`, pub)},
 		{"short seed", fmt.Sprintf(`{"kty":"AKP","alg":"ML-DSA-65","pub":%q,"priv":%q}`, pub, b64(key.Bytes()[:16]))},
 		{"pub does not match priv", fmt.Sprintf(`{"kty":"AKP","alg":"ML-DSA-65","pub":%q,"priv":%q}`, b64(other.PublicKey().Bytes()), seed)},
 	}
