@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/lestrrat-go/jwx/v2"
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	"github.com/lestrrat-go/jwx/v2/jwk"
 	jwxjws "github.com/lestrrat-go/jwx/v2/jws"
@@ -234,21 +235,27 @@ func (s *KeySet) Verify(compact []byte) ([]byte, error) {
 // accepts, enough for clock drift between issuer and verifier.
 const MaxAcceptableSkew = 5 * time.Minute
 
+// MaxTruncation is the largest jwt.WithTruncation that ParseJWT accepts, the
+// jwx default. jwx truncates both the clock and the claim, so a larger value
+// would widen the "exp", "nbf" and "iat" checks past MaxAcceptableSkew.
+const MaxTruncation = time.Second
+
 // ParseJWT verifies a compact JWT against the set and validates its claims.
 // opts are claim checks, for example jwt.WithIssuer and jwt.WithAudience.
 // The caller cannot loosen the checks: signature verification cannot be
 // turned off, the default "exp", "nbf" and "iat" checks cannot be reset, the
 // clock cannot be replaced (jwt.WithClock fails with ErrInvalidOption), and
-// jwt.WithAcceptableSkew is capped at MaxAcceptableSkew (more fails with
-// ErrInvalidOption). jwt.Parse checks "exp", "nbf" and "iat" when present
+// jwt.WithAcceptableSkew is capped at MaxAcceptableSkew and
+// jwt.WithTruncation at MaxTruncation (more fails with ErrInvalidOption). jwt.Parse checks "exp", "nbf" and "iat" when present
 // but does not require "exp"; add jwt.WithRequiredClaim("exp") for that.
 //
 // On top of what jwt.Parse with the set as key provider does, ParseJWT:
 //   - accepts only the canonical compact form (see isCanonicalCompact), so
 //     an ML-DSA token has one encoding; an ECDSA token stays malleable (see
 //     Verify), so key a replay store on "jti", not the token string;
-//   - requires the payload to be a JSON object, so a JWS nested in the
-//     payload is not verified and unwrapped by jwt.Parse;
+//   - requires the payload to be a JSON object that is not itself a JWS or
+//     JWE in JSON form, so a token nested in the payload is not verified and
+//     unwrapped by jwt.Parse in place of the outer token;
 //   - requires "typ" to be JWT (case-insensitive, "application/jwt" too) on
 //     tokens that carry a kid, so a JWS made with Sign for another purpose
 //     cannot pass as a JWT (RFC 8725, section 3.11). A token without a kid,
@@ -282,10 +289,12 @@ func (s *KeySet) ParseJWT(token []byte, opts ...jwt.ValidateOption) (jwt.Token, 
 var (
 	identClock = jwt.WithClock(nil).Ident()
 	identSkew  = jwt.WithAcceptableSkew(0).Ident()
+	identTrunc = jwt.WithTruncation(0).Ident()
 )
 
 // checkValidateOption refuses the options that would widen ParseJWT's time
-// checks: a replaced clock, or a skew above MaxAcceptableSkew.
+// checks: a replaced clock, a skew above MaxAcceptableSkew, or a truncation
+// above MaxTruncation.
 func checkValidateOption(opt jwt.ValidateOption) error {
 	switch opt.Ident() {
 	case identClock:
@@ -294,15 +303,23 @@ func checkValidateOption(opt jwt.ValidateOption) error {
 		if skew, ok := opt.Value().(time.Duration); !ok || skew > MaxAcceptableSkew {
 			return fmt.Errorf("%w: jwt.WithAcceptableSkew(%v) is above %v", ErrInvalidOption, opt.Value(), MaxAcceptableSkew)
 		}
+	case identTrunc:
+		if trunc, ok := opt.Value().(time.Duration); !ok || trunc > MaxTruncation {
+			return fmt.Errorf("%w: jwt.WithTruncation(%v) is above %v", ErrInvalidOption, opt.Value(), MaxTruncation)
+		}
 	}
 	return nil
 }
 
 // hasJSONObjectPayload reports whether the payload segment of a canonical
-// compact token decodes to a JSON object.
+// compact token decodes to a JSON object that jwx does not read as a JWS or
+// JWE in JSON form.
 func hasJSONObjectPayload(token []byte) bool {
 	payload, err := base64.RawURLEncoding.DecodeString(string(bytes.Split(token, []byte{'.'})[1]))
 	if err != nil {
+		return false
+	}
+	if f := jwx.GuessFormat(payload); f == jwx.JWS || f == jwx.JWE {
 		return false
 	}
 	var claims map[string]json.RawMessage

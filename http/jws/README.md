@@ -82,7 +82,8 @@ loosen it: signature verification cannot be turned off, no other key can be
 added, the default `exp`, `nbf` and `iat` checks cannot be reset, the clock
 cannot be replaced (`jwt.WithClock` fails with `ErrInvalidOption`), and
 `jwt.WithAcceptableSkew` is capped at `MaxAcceptableSkew`, 5 minutes, for clock
-drift (more fails with `ErrInvalidOption`). `KeySet` is also a
+drift, and `jwt.WithTruncation` at `MaxTruncation`, 1 second (more fails with
+`ErrInvalidOption`). `KeySet` is also a
 `jws.KeyProvider`, so `jwt.Parse(token, jwt.WithKeyProvider(set))` works, but
 it skips the checks that only `ParseJWT` makes: the option limits above, and
 the canonical form, JSON-object payload and `typ` checks below.
@@ -117,10 +118,10 @@ the canonical form, JSON-object payload and `typ` checks below.
   token with a kid. Else it fails with `ErrInvalidToken`. Thus a JWS made with
   `Sign` for another purpose cannot pass as a JWT (RFC 8725, section 3.11). A
   token with no kid can leave out `typ`, as tokens from older issuers do.
-- `ParseJWT` needs the payload to be a JSON object. Else it fails with
-  `ErrInvalidToken`. Without this, `jwt.Parse` would verify a JWS nested in
-  the payload and return the inner token's claims, and that inner token would
-  skip the canonical-form check.
+- `ParseJWT` needs the payload to be a JSON object that is not itself a JWS
+  or JWE in JSON form. Else it fails with `ErrInvalidToken`. Without this,
+  `jwt.Parse` would verify a JWS nested in the payload and return the inner
+  token's claims, and that inner token would skip the canonical-form check.
 - If the token has `exp`, `nbf` or `iat`, `ParseJWT` checks them. To require
   `exp`, pass `jwt.WithRequiredClaim("exp")`.
 

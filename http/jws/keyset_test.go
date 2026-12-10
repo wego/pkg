@@ -586,6 +586,20 @@ func Test_KeySet_ParseJWT_TimeOptions(t *testing.T) {
 		_, err := set.ParseJWT(sign(t, time.Now().Add(-time.Hour)), append(parseOpts(), jwt.WithClock(past))...)
 		assert.ErrorIs(t, err, jws.ErrInvalidOption)
 	})
+
+	// jwx truncates both the clock and the claim, so a large truncation
+	// accepts a token that expired long ago.
+	t.Run("truncation above one second is refused", func(t *testing.T) {
+		_, err := set.ParseJWT(sign(t, time.Now().Add(-time.Hour)), append(parseOpts(), jwt.WithTruncation(100000*time.Hour), jwt.WithAcceptableSkew(time.Minute))...)
+		assert.ErrorIs(t, err, jws.ErrInvalidOption)
+	})
+
+	t.Run("truncation of one second or less is accepted", func(t *testing.T) {
+		for _, trunc := range []time.Duration{0, time.Second} {
+			_, err := set.ParseJWT(sign(t, time.Now().Add(time.Minute)), append(parseOpts(), jwt.WithTruncation(trunc))...)
+			assert.NoError(t, err, "truncation %v", trunc)
+		}
+	})
 }
 
 // Test_KeySet_ParseJWT_RefusesNestedJWS pins that the payload must be a JSON
@@ -601,6 +615,37 @@ func Test_KeySet_ParseJWT_RefusesNestedJWS(t *testing.T) {
 
 	_, err = set.ParseJWT(outer, parseOpts()...)
 	assert.ErrorIs(t, err, jws.ErrInvalidToken)
+
+	// A JSON-serialized JWS is itself a JSON object, so the object check alone
+	// does not catch it: jwt.Parse would verify it as a second layer and
+	// return its claims, never validating the outer token's own.
+	t.Run("JSON-serialized inner JWS", func(t *testing.T) {
+		claims, err := json.Marshal(newToken(t, time.Now().Add(time.Minute)))
+		require.NoError(t, err)
+		hdrs := jwxjws.NewHeaders()
+		require.NoError(t, hdrs.Set(jwxjws.KeyIDKey, "pq-1"))
+		require.NoError(t, hdrs.Set(jwxjws.TypeKey, "JWT"))
+		flat, err := jwxjws.Sign(claims, jwxjws.WithJSON(), jwxjws.WithKey(jws.MLDSA65, f.mldsa65, jwxjws.WithProtectedHeaders(hdrs)))
+		require.NoError(t, err)
+		// jwx signs one key in the flattened form, which jwt.Parse reads as
+		// claims; the general form (with "signatures") is the one it unwraps.
+		var sig struct {
+			Payload   string `json:"payload"`
+			Protected string `json:"protected"`
+			Signature string `json:"signature"`
+		}
+		require.NoError(t, json.Unmarshal(flat, &sig))
+		inner, err := json.Marshal(map[string]any{
+			"payload":    sig.Payload,
+			"signatures": []map[string]string{{"protected": sig.Protected, "signature": sig.Signature}},
+		})
+		require.NoError(t, err)
+		outer, err := signWithHeaders(inner, jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "JWT"})
+		require.NoError(t, err)
+
+		_, err = set.ParseJWT(outer, parseOpts()...)
+		assert.ErrorIs(t, err, jws.ErrInvalidToken)
+	})
 }
 
 // Test_NewKeySet_JWKKeyID pins that a jwk.Key's own kid must match Key.ID, as
