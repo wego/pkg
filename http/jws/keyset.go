@@ -229,14 +229,15 @@ func (s *KeySet) FetchKeys(_ context.Context, sink jwxjws.KeySink, sig *jwxjws.S
 // ECDSA token has two: (r, N-s) verifies too, and refusing high-S would
 // reject valid tokens, because Go's ecdsa.Sign does not normalize s. Key a
 // replay or revocation store on "jti" or the decoded claims, not the token
-// string. A token whose "typ" names a JWT is refused: verify it with
-// ParseJWT, so an access token cannot pass as a signed body when one KeySet
-// serves both (RFC 8725, section 3.11).
+// string. A token whose "typ" names a JWT is refused, also an explicitly
+// typed one such as "at+jwt" (RFC 9068): verify it with ParseJWT, so an
+// access token cannot pass as a signed body when one KeySet serves both
+// (RFC 8725, section 3.11).
 func (s *KeySet) Verify(compact []byte) ([]byte, error) {
 	if !isCanonicalCompact(compact) {
 		return nil, fmt.Errorf("%w: not a canonical compact JWS", ErrInvalidToken)
 	}
-	if typ, ok := protectedType(compact); !ok || isJWTType(typ) {
+	if typ, ok := protectedType(compact); !ok || isJWTType(typ) || isExplicitJWTType(typ) {
 		return nil, fmt.Errorf("%w: a JWT goes through ParseJWT", ErrInvalidToken)
 	}
 	return jwxjws.Verify(compact, jwxjws.WithKeyProvider(s), jwxjws.WithCompact())
@@ -374,6 +375,13 @@ func (p typedJWTProvider) FetchKeys(ctx context.Context, sink jwxjws.KeySink, si
 		}
 	}
 	return p.set.FetchKeys(ctx, sink, sig, msg)
+}
+
+// isExplicitJWTType reports whether typ is an explicitly typed JWT, a media
+// type ending in "+jwt" such as "at+jwt" (RFC 8725, section 3.11). Only
+// Verify refuses these; ParseJWT keeps its own "typ" rule.
+func isExplicitJWTType(typ string) bool {
+	return len(typ) > len("+jwt") && strings.EqualFold(typ[len(typ)-len("+jwt"):], "+jwt")
 }
 
 // isJWTType reports whether typ names a JWT, per RFC 7515 section 4.1.9

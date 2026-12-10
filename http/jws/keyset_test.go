@@ -390,10 +390,15 @@ func Test_KeySet_RefusesCriticalHeader(t *testing.T) {
 	signed, err := jwxjws.Sign(claims, jwxjws.WithKey(jws.MLDSA65, f.mldsa65, jwxjws.WithProtectedHeaders(hdrs)))
 	require.NoError(t, err)
 
-	_, err = set.Verify(signed)
-	assert.ErrorIs(t, err, jws.ErrInvalidToken, "Verify")
 	_, err = set.ParseJWT(signed, parseOpts()...)
 	assert.ErrorIs(t, err, jws.ErrInvalidToken, "ParseJWT")
+
+	// Verify refuses a JWT by its typ, so it needs a token without one.
+	require.NoError(t, hdrs.Remove(jwxjws.TypeKey))
+	body, err := jwxjws.Sign([]byte("body"), jwxjws.WithKey(jws.MLDSA65, f.mldsa65, jwxjws.WithProtectedHeaders(hdrs)))
+	require.NoError(t, err)
+	_, err = set.Verify(body)
+	assert.ErrorIs(t, err, jws.ErrInvalidToken, "Verify")
 }
 
 // Test_KeySet_RefusesNonCanonicalEncoding pins the canonical compact form:
@@ -403,10 +408,37 @@ func Test_KeySet_RefusesCriticalHeader(t *testing.T) {
 func Test_KeySet_RefusesNonCanonicalEncoding(t *testing.T) {
 	f := newKeyFixture(t)
 	set := f.keySet(t)
-	signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	key := jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65}
+
+	signedJWT, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), key)
 	require.NoError(t, err)
-	_, err = set.ParseJWT(signed, parseOpts()...)
-	require.NoError(t, err, "the canonical token verifies")
+	_, err = set.ParseJWT(signedJWT, parseOpts()...)
+	require.NoError(t, err, "the canonical JWT verifies")
+	for name, token := range nonCanonicalVariants(t, signedJWT) {
+		t.Run("ParseJWT: "+name, func(t *testing.T) {
+			_, err := set.ParseJWT(token, parseOpts()...)
+			assert.ErrorIs(t, err, jws.ErrInvalidToken)
+		})
+	}
+
+	// Verify refuses a JWT by its typ, so it needs a token from Sign to reach
+	// the canonical-form check.
+	signedBody, err := jws.Sign([]byte(`{"body":"signed"}`), key)
+	require.NoError(t, err)
+	_, err = set.Verify(signedBody)
+	require.NoError(t, err, "the canonical body verifies")
+	for name, token := range nonCanonicalVariants(t, signedBody) {
+		t.Run("Verify: "+name, func(t *testing.T) {
+			_, err := set.Verify(token)
+			assert.ErrorIs(t, err, jws.ErrInvalidToken)
+		})
+	}
+}
+
+// nonCanonicalVariants returns signed rewritten in forms that jwx decodes to
+// the same bytes but that are not the canonical compact form.
+func nonCanonicalVariants(t *testing.T, signed []byte) map[string][]byte {
+	t.Helper()
 	parts := splitCompact(t, signed)
 	join := func(p []string) []byte { return []byte(strings.Join(p, ".")) }
 
@@ -430,19 +462,12 @@ func Test_KeySet_RefusesNonCanonicalEncoding(t *testing.T) {
 	require.GreaterOrEqual(t, padded, 0, "a segment with padding bits")
 	withPaddingBits[padded] = withPaddingBitSet(t, parts[padded])
 
-	for name, token := range map[string][]byte{
+	return map[string][]byte{
 		"newline in the signature":       join(withNewline),
 		"= padding on the payload":       join(withPadding),
 		"non-zero padding bits":          join(withPaddingBits),
 		"newline after the token":        append(slices.Clone(signed), '\n'),
 		"standard base64 in the payload": join([]string{parts[0], strings.NewReplacer("-", "+", "_", "/").Replace(parts[1]) + "+", parts[2]}),
-	} {
-		t.Run(name, func(t *testing.T) {
-			_, err := set.Verify(token)
-			assert.ErrorIs(t, err, jws.ErrInvalidToken, "Verify")
-			_, err = set.ParseJWT(token, parseOpts()...)
-			assert.ErrorIs(t, err, jws.ErrInvalidToken, "ParseJWT")
-		})
 	}
 }
 
@@ -454,9 +479,9 @@ func Test_KeySet_RefusesUnencodedPayload(t *testing.T) {
 
 	hdrs := jwxjws.NewHeaders()
 	require.NoError(t, hdrs.Set(jwxjws.KeyIDKey, "pq-1"))
-	require.NoError(t, hdrs.Set(jwxjws.TypeKey, "JWT"))
 	require.NoError(t, hdrs.Set("b64", false))
-	// "abcd" is also canonical base64url, so only the b64 check refuses it.
+	// With no typ, Verify reaches FetchKeys, and "abcd" is also canonical
+	// base64url, so only the b64 check refuses it there.
 	signed, err := jwxjws.Sign([]byte("abcd"), jwxjws.WithKey(jws.MLDSA65, f.mldsa65, jwxjws.WithProtectedHeaders(hdrs)))
 	require.NoError(t, err)
 	require.Equal(t, "abcd", splitCompact(t, signed)[1])
@@ -978,6 +1003,13 @@ func Test_KeySet_Verify_RefusesJWT(t *testing.T) {
 	require.NoError(t, err)
 	_, err = set.Verify(typed)
 	assert.ErrorIs(t, err, jws.ErrInvalidToken, "typ application/jwt")
+
+	for _, typ := range []string{"at+jwt", "secevent+JWT"} {
+		explicit, err := signWithHeaders([]byte(`{"sub":"x"}`), jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": typ})
+		require.NoError(t, err)
+		_, err = set.Verify(explicit)
+		assert.ErrorIs(t, err, jws.ErrInvalidToken, "typ %s", typ)
+	}
 
 	other, err := signWithHeaders([]byte("body"), jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "example+jws"})
 	require.NoError(t, err)

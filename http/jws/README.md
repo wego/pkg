@@ -48,9 +48,11 @@ parsed, err := jws.ParseJWK(data)
 
 jwx v2 has no `AKP` key type, so `JWK` is a plain struct. The seed sits in an
 unexported field: `PrivateKey` decodes it and `HasPrivateKey` reports whether
-it is there. `fmt` with any verb (also for a `JWK` inside another struct) and
-`slog` leave it out. `json.Marshal` writes it, so any JSON encoder given a value
-that holds a private `JWK` writes it too. Log the `JWK` itself or `Public()`.
+it is there. `fmt` with any verb (also for a `JWK` inside another struct) leaves
+it out, and so does `slog` when the attribute value is the `JWK` itself.
+`json.Marshal` writes it, so any JSON encoder, including slog's JSON handler for
+a slice or struct that holds a private `JWK`, writes it too. Log the `JWK`
+itself or `Public()`.
 
 Do not add an `AKP` key to a JWKS that a jwx v2 consumer reads, such as the
 one `http/jwt` caches. jwx v2 fails the whole set on an `AKP` key
@@ -126,7 +128,8 @@ the canonical form, JSON-object payload and `typ` checks below.
   token with a kid. Else it fails with `ErrInvalidToken`. Thus a JWS made with
   `Sign` for another purpose cannot pass as a JWT (RFC 8725, section 3.11). A
   token with no kid can leave out `typ`, as tokens from older issuers do.
-- `Verify` refuses a token whose `typ` names a JWT, with `ErrInvalidToken`.
+- `Verify` refuses a token whose `typ` names a JWT, with `ErrInvalidToken`,
+  also an explicitly typed one ending in `+jwt`, such as `at+jwt`.
   Thus an access token made with `SignJWT` cannot pass as a signed body when
   one key set serves both. Verify JWTs with `ParseJWT`.
 - `ParseJWT` needs the payload to be a JSON object that is not itself a JWS
