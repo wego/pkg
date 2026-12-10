@@ -35,7 +35,7 @@ var (
 	// algorithm registered for its kid.
 	ErrAlgorithmMismatch = errors.New("jws: algorithm does not match key")
 	// ErrInvalidOption means KeySet.ParseJWT got a claim option that would
-	// widen its time checks: jwt.WithClock, or jwt.WithAcceptableSkew above
-	// MaxAcceptableSkew.
+	// widen its time checks: jwt.WithClock, jwt.WithAcceptableSkew outside 0
+	// to MaxAcceptableSkew, or jwt.WithTruncation above MaxTruncation.
 	ErrInvalidOption = errors.New("jws: option not allowed")
 )

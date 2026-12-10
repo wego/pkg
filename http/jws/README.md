@@ -52,6 +52,11 @@ it is there. `fmt` with any verb (also for a `JWK` inside another struct) and
 `slog` leave it out. `json.Marshal` writes it, so any JSON encoder given a value
 that holds a private `JWK` writes it too. Log the `JWK` itself or `Public()`.
 
+Do not add an `AKP` key to a JWKS that a jwx v2 consumer reads, such as the
+one `http/jwt` caches. jwx v2 fails the whole set on an `AKP` key
+(`invalid key type from JSON (AKP)`), so its ES512 keys stop verifying too.
+Publish ML-DSA public keys apart from that JWKS, and parse each with `ParseJWK`.
+
 ## Signing
 
 ```go
@@ -81,9 +86,9 @@ tok, err := set.ParseJWT(token, jwt.WithIssuer("issuer"), jwt.WithAudience("audi
 loosen it: signature verification cannot be turned off, no other key can be
 added, the default `exp`, `nbf` and `iat` checks cannot be reset, the clock
 cannot be replaced (`jwt.WithClock` fails with `ErrInvalidOption`), and
-`jwt.WithAcceptableSkew` is capped at `MaxAcceptableSkew`, 5 minutes, for clock
-drift, and `jwt.WithTruncation` at `MaxTruncation`, 1 second (more fails with
-`ErrInvalidOption`). `KeySet` is also a
+`jwt.WithAcceptableSkew` must be 0 to `MaxAcceptableSkew`, 5 minutes, for clock
+drift, and `jwt.WithTruncation` at most `MaxTruncation`, 1 second (else it
+fails with `ErrInvalidOption`). `KeySet` is also a
 `jws.KeyProvider`, so `jwt.Parse(token, jwt.WithKeyProvider(set))` works, but
 it skips the checks that only `ParseJWT` makes: the option limits above, and
 the canonical form, JSON-object payload and `typ` checks below.

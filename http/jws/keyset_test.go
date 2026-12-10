@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"math"
 	"math/big"
 	"slices"
 	"strings"
@@ -574,6 +575,20 @@ func Test_KeySet_ParseJWT_TimeOptions(t *testing.T) {
 	t.Run("skew above five minutes is refused", func(t *testing.T) {
 		_, err := set.ParseJWT(sign(t, time.Now().Add(-time.Hour)), append(parseOpts(), jwt.WithAcceptableSkew(24*time.Hour))...)
 		assert.ErrorIs(t, err, jws.ErrInvalidOption)
+	})
+
+	// jwx negates the skew for "nbf" and "iat", and -1 * math.MinInt64 wraps
+	// back to math.MinInt64, so that skew turns both checks off.
+	t.Run("negative skew is refused", func(t *testing.T) {
+		tok, err := jwt.NewBuilder().Issuer(issuer).Audience([]string{audience}).
+			NotBefore(time.Now().Add(24 * time.Hour)).IssuedAt(time.Now().Add(24 * time.Hour)).Build()
+		require.NoError(t, err)
+		signed, err := jws.SignJWT(tok, jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+		require.NoError(t, err)
+		for _, skew := range []time.Duration{time.Duration(math.MinInt64), -time.Second} {
+			_, err := set.ParseJWT(signed, append(parseOpts(), jwt.WithAcceptableSkew(skew))...)
+			assert.ErrorIs(t, err, jws.ErrInvalidOption, "skew %v", skew)
+		}
 	})
 
 	t.Run("skew of five minutes is accepted", func(t *testing.T) {

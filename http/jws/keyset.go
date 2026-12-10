@@ -245,8 +245,8 @@ const MaxTruncation = time.Second
 // The caller cannot loosen the checks: signature verification cannot be
 // turned off, the default "exp", "nbf" and "iat" checks cannot be reset, the
 // clock cannot be replaced (jwt.WithClock fails with ErrInvalidOption), and
-// jwt.WithAcceptableSkew is capped at MaxAcceptableSkew and
-// jwt.WithTruncation at MaxTruncation (more fails with ErrInvalidOption). jwt.Parse checks "exp", "nbf" and "iat" when present
+// jwt.WithAcceptableSkew must be 0 to MaxAcceptableSkew and
+// jwt.WithTruncation at most MaxTruncation (else ErrInvalidOption). jwt.Parse checks "exp", "nbf" and "iat" when present
 // but does not require "exp"; add jwt.WithRequiredClaim("exp") for that.
 //
 // On top of what jwt.Parse with the set as key provider does, ParseJWT:
@@ -293,15 +293,17 @@ var (
 )
 
 // checkValidateOption refuses the options that would widen ParseJWT's time
-// checks: a replaced clock, a skew above MaxAcceptableSkew, or a truncation
-// above MaxTruncation.
+// checks: a replaced clock, a skew outside 0 to MaxAcceptableSkew, or a
+// truncation above MaxTruncation. jwx negates the skew for "nbf" and "iat",
+// and -1 * math.MinInt64 wraps back to math.MinInt64, so a negative skew can
+// turn those checks off.
 func checkValidateOption(opt jwt.ValidateOption) error {
 	switch opt.Ident() {
 	case identClock:
 		return fmt.Errorf("%w: jwt.WithClock", ErrInvalidOption)
 	case identSkew:
-		if skew, ok := opt.Value().(time.Duration); !ok || skew > MaxAcceptableSkew {
-			return fmt.Errorf("%w: jwt.WithAcceptableSkew(%v) is above %v", ErrInvalidOption, opt.Value(), MaxAcceptableSkew)
+		if skew, ok := opt.Value().(time.Duration); !ok || skew < 0 || skew > MaxAcceptableSkew {
+			return fmt.Errorf("%w: jwt.WithAcceptableSkew(%v) is outside 0 to %v", ErrInvalidOption, opt.Value(), MaxAcceptableSkew)
 		}
 	case identTrunc:
 		if trunc, ok := opt.Value().(time.Duration); !ok || trunc > MaxTruncation {
