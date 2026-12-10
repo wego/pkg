@@ -63,7 +63,8 @@ compact, err := jws.Sign(payload, key)    // compact JWS, protected kid
 Both refuse a key with no ID. `Key` also takes an `*ecdsa.PrivateKey` for
 `ES256`, `ES384` or `ES512`, raw or as a `jwk.Key`. A `jwk.Key` with its own
 `kid` must use `Key.ID` as that kid, or signing fails with `ErrKeyMismatch`:
-jwx would put the `jwk.Key`'s kid in the header instead.
+jwx would put the `jwk.Key`'s kid in the header instead. `NewKeySet` applies
+the same rule, so a rotation typo cannot register a key under another kid.
 
 ## Verifying with a key set
 
@@ -76,10 +77,15 @@ set, err := jws.NewKeySet([]jws.Key{
 tok, err := set.ParseJWT(token, jwt.WithIssuer("issuer"), jwt.WithAudience("audience"))
 ```
 
-`ParseJWT` takes claim checks only (`jwt.ValidateOption`), so a caller cannot
-turn off signature verification or add other keys. `KeySet` is also a
+`ParseJWT` takes claim checks only (`jwt.ValidateOption`), and a caller cannot
+loosen it: signature verification cannot be turned off, no other key can be
+added, the default `exp`, `nbf` and `iat` checks cannot be reset, the clock
+cannot be replaced (`jwt.WithClock` fails with `ErrInvalidOption`), and
+`jwt.WithAcceptableSkew` is capped at `MaxAcceptableSkew`, 5 minutes, for clock
+drift (more fails with `ErrInvalidOption`). `KeySet` is also a
 `jws.KeyProvider`, so `jwt.Parse(token, jwt.WithKeyProvider(set))` works, but
-it skips the two token checks below.
+it skips the checks that only `ParseJWT` makes: the option limits above, and
+the canonical form, JSON-object payload and `typ` checks below.
 
 - The key is chosen by the protected `kid` header. An unknown kid fails with
   `ErrUnknownKeyID`. It never falls back to another key.
@@ -111,6 +117,10 @@ it skips the two token checks below.
   token with a kid. Else it fails with `ErrInvalidToken`. Thus a JWS made with
   `Sign` for another purpose cannot pass as a JWT (RFC 8725, section 3.11). A
   token with no kid can leave out `typ`, as tokens from older issuers do.
+- `ParseJWT` needs the payload to be a JSON object. Else it fails with
+  `ErrInvalidToken`. Without this, `jwt.Parse` would verify a JWS nested in
+  the payload and return the inner token's claims, and that inner token would
+  skip the canonical-form check.
 - If the token has `exp`, `nbf` or `iat`, `ParseJWT` checks them. To require
   `exp`, pass `jwt.WithRequiredClaim("exp")`.
 

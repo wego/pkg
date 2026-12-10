@@ -559,6 +559,71 @@ func Test_ZeroValueMLDSAKeys(t *testing.T) {
 	})
 }
 
+// Test_KeySet_ParseJWT_TimeOptions pins that a caller cannot widen the time
+// checks: the clock cannot be replaced, and skew is capped at five minutes.
+func Test_KeySet_ParseJWT_TimeOptions(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+	sign := func(t *testing.T, exp time.Time) []byte {
+		t.Helper()
+		signed, err := jws.SignJWT(newToken(t, exp), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+		require.NoError(t, err)
+		return signed
+	}
+
+	t.Run("skew above five minutes is refused", func(t *testing.T) {
+		_, err := set.ParseJWT(sign(t, time.Now().Add(-time.Hour)), append(parseOpts(), jwt.WithAcceptableSkew(24*time.Hour))...)
+		assert.ErrorIs(t, err, jws.ErrInvalidOption)
+	})
+
+	t.Run("skew of five minutes is accepted", func(t *testing.T) {
+		_, err := set.ParseJWT(sign(t, time.Now().Add(-time.Minute)), append(parseOpts(), jwt.WithAcceptableSkew(5*time.Minute))...)
+		assert.NoError(t, err)
+	})
+
+	t.Run("a replaced clock is refused", func(t *testing.T) {
+		past := jwt.ClockFunc(func() time.Time { return time.Now().Add(-2 * time.Hour) })
+		_, err := set.ParseJWT(sign(t, time.Now().Add(-time.Hour)), append(parseOpts(), jwt.WithClock(past))...)
+		assert.ErrorIs(t, err, jws.ErrInvalidOption)
+	})
+}
+
+// Test_KeySet_ParseJWT_RefusesNestedJWS pins that the payload must be a JSON
+// object: jwt.Parse would otherwise verify a JWS nested in the payload and
+// return the inner token's claims, skipping the canonical-form check on it.
+func Test_KeySet_ParseJWT_RefusesNestedJWS(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+	inner, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "pq-1", Algorithm: jws.MLDSA65, Key: f.mldsa65})
+	require.NoError(t, err)
+	outer, err := signWithHeaders(inner, jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "JWT"})
+	require.NoError(t, err)
+
+	_, err = set.ParseJWT(outer, parseOpts()...)
+	assert.ErrorIs(t, err, jws.ErrInvalidToken)
+}
+
+// Test_NewKeySet_JWKKeyID pins that a jwk.Key's own kid must match Key.ID, as
+// for Sign, so a rotation typo cannot register a key under another kid.
+func Test_NewKeySet_JWKKeyID(t *testing.T) {
+	f := newKeyFixture(t)
+	withKid := func(t *testing.T, kid string) jwk.Key {
+		t.Helper()
+		k, err := jwk.FromRaw(&f.es512.PublicKey)
+		require.NoError(t, err)
+		require.NoError(t, k.Set(jwk.KeyIDKey, kid))
+		return k
+	}
+
+	_, err := jws.NewKeySet([]jws.Key{{ID: "es-new", Algorithm: jwa.ES512, Key: withKid(t, "es-old")}})
+	assert.ErrorIs(t, err, jws.ErrKeyMismatch)
+
+	for _, kid := range []string{"es-new", ""} {
+		_, err := jws.NewKeySet([]jws.Key{{ID: "es-new", Algorithm: jwa.ES512, Key: withKid(t, kid)}})
+		assert.NoError(t, err, "jwk.Key kid %q", kid)
+	}
+}
+
 func Test_NewKeySet_Invalid(t *testing.T) {
 	f := newKeyFixture(t)
 	p256, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)

@@ -7,9 +7,11 @@ import (
 	"crypto/elliptic"
 	"crypto/mldsa"
 	"encoding/base64"
+	"encoding/json"
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/lestrrat-go/jwx/v2/jwa"
 	"github.com/lestrrat-go/jwx/v2/jwk"
@@ -60,17 +62,29 @@ func protectedHeaders(key Key) (jwxjws.Headers, error) {
 	if key.ID == "" {
 		return nil, fmt.Errorf("%w: signing key has no ID", ErrMissingKeyID)
 	}
-	if k, ok := key.Key.(jwk.Key); ok {
-		if kid := k.KeyID(); kid != "" && kid != key.ID {
-			return nil, fmt.Errorf("%w: jwk.Key has kid %q, signing key ID is %q",
-				ErrKeyMismatch, truncate(kid, maxQuotedKeyID), truncate(key.ID, maxQuotedKeyID))
-		}
+	if err := checkJWKKeyID(key); err != nil {
+		return nil, err
 	}
 	hdrs := jwxjws.NewHeaders()
 	if err := hdrs.Set(jwxjws.KeyIDKey, key.ID); err != nil {
 		return nil, err
 	}
 	return hdrs, nil
+}
+
+// checkJWKKeyID refuses a jwk.Key whose own kid is set and differs from
+// key.ID: jwx would sign with that kid, and a key set would register the key
+// under a kid it does not carry.
+func checkJWKKeyID(key Key) error {
+	k, ok := key.Key.(jwk.Key)
+	if !ok {
+		return nil
+	}
+	if kid := k.KeyID(); kid != "" && kid != key.ID {
+		return fmt.Errorf("%w: jwk.Key has kid %q, key ID is %q",
+			ErrKeyMismatch, truncate(kid, maxQuotedKeyID), truncate(key.ID, maxQuotedKeyID))
+	}
+	return nil
 }
 
 // KeySet holds verification keys indexed by kid. It is immutable and safe for
@@ -114,6 +128,9 @@ func NewKeySet(keys []Key, opts ...KeySetOption) (*KeySet, error) {
 		}
 		if _, dup := s.keys[k.ID]; dup {
 			return nil, fmt.Errorf("%w: duplicate key ID %q", ErrInvalidKeySet, k.ID)
+		}
+		if err := checkJWKKeyID(k); err != nil {
+			return nil, err
 		}
 		pub, err := verificationKey(k.Algorithm, k.Key)
 		if err != nil {
@@ -213,16 +230,25 @@ func (s *KeySet) Verify(compact []byte) ([]byte, error) {
 	return jwxjws.Verify(compact, jwxjws.WithKeyProvider(s), jwxjws.WithCompact())
 }
 
+// MaxAcceptableSkew is the largest jwt.WithAcceptableSkew that ParseJWT
+// accepts, enough for clock drift between issuer and verifier.
+const MaxAcceptableSkew = 5 * time.Minute
+
 // ParseJWT verifies a compact JWT against the set and validates its claims.
 // opts are claim checks, for example jwt.WithIssuer and jwt.WithAudience.
-// Signature verification and claim validation cannot be turned off.
-// jwt.Parse checks "exp", "nbf" and "iat" when present but does not require
-// "exp"; add jwt.WithRequiredClaim("exp") for that.
+// The caller cannot loosen the checks: signature verification cannot be
+// turned off, the default "exp", "nbf" and "iat" checks cannot be reset, the
+// clock cannot be replaced (jwt.WithClock fails with ErrInvalidOption), and
+// jwt.WithAcceptableSkew is capped at MaxAcceptableSkew (more fails with
+// ErrInvalidOption). jwt.Parse checks "exp", "nbf" and "iat" when present
+// but does not require "exp"; add jwt.WithRequiredClaim("exp") for that.
 //
 // On top of what jwt.Parse with the set as key provider does, ParseJWT:
 //   - accepts only the canonical compact form (see isCanonicalCompact), so
 //     an ML-DSA token has one encoding; an ECDSA token stays malleable (see
 //     Verify), so key a replay store on "jti", not the token string;
+//   - requires the payload to be a JSON object, so a JWS nested in the
+//     payload is not verified and unwrapped by jwt.Parse;
 //   - requires "typ" to be JWT (case-insensitive, "application/jwt" too) on
 //     tokens that carry a kid, so a JWS made with Sign for another purpose
 //     cannot pass as a JWT (RFC 8725, section 3.11). A token without a kid,
@@ -232,8 +258,14 @@ func (s *KeySet) ParseJWT(token []byte, opts ...jwt.ValidateOption) (jwt.Token, 
 	if !isCanonicalCompact(token) {
 		return nil, fmt.Errorf("%w: not a canonical compact JWS", ErrInvalidToken)
 	}
+	if !hasJSONObjectPayload(token) {
+		return nil, fmt.Errorf("%w: payload is not a JSON object", ErrInvalidToken)
+	}
 	parseOpts := make([]jwt.ParseOption, 0, len(opts)+4)
 	for _, opt := range opts {
+		if err := checkValidateOption(opt); err != nil {
+			return nil, err
+		}
 		parseOpts = append(parseOpts, opt)
 	}
 	// jwt.Validate keeps the last WithResetValidators it sees, so pinning it
@@ -245,6 +277,36 @@ func (s *KeySet) ParseJWT(token []byte, opts ...jwt.ValidateOption) (jwt.Token, 
 		jwt.WithResetValidators(false),
 	)
 	return jwt.Parse(token, parseOpts...)
+}
+
+var (
+	identClock = jwt.WithClock(nil).Ident()
+	identSkew  = jwt.WithAcceptableSkew(0).Ident()
+)
+
+// checkValidateOption refuses the options that would widen ParseJWT's time
+// checks: a replaced clock, or a skew above MaxAcceptableSkew.
+func checkValidateOption(opt jwt.ValidateOption) error {
+	switch opt.Ident() {
+	case identClock:
+		return fmt.Errorf("%w: jwt.WithClock", ErrInvalidOption)
+	case identSkew:
+		if skew, ok := opt.Value().(time.Duration); !ok || skew > MaxAcceptableSkew {
+			return fmt.Errorf("%w: jwt.WithAcceptableSkew(%v) is above %v", ErrInvalidOption, opt.Value(), MaxAcceptableSkew)
+		}
+	}
+	return nil
+}
+
+// hasJSONObjectPayload reports whether the payload segment of a canonical
+// compact token decodes to a JSON object.
+func hasJSONObjectPayload(token []byte) bool {
+	payload, err := base64.RawURLEncoding.DecodeString(string(bytes.Split(token, []byte{'.'})[1]))
+	if err != nil {
+		return false
+	}
+	var claims map[string]json.RawMessage
+	return json.Unmarshal(payload, &claims) == nil && claims != nil
 }
 
 // typedJWTProvider adds the "typ" check of ParseJWT to the set's key selection.
