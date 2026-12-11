@@ -6,7 +6,7 @@ toolchain go1.27.4
 
 require (
 	github.com/golangci/plugin-module-register v0.1.2
-	github.com/wego/pkg/currency v0.4.4
+	github.com/wego/pkg/currency v0.7.0
 	github.com/wego/pkg/iso/site v0.1.1
 	golang.org/x/tools v0.42.0
 )
