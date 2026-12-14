@@ -218,7 +218,7 @@ func Test_KeySet_ParseJWT_RefusesZeroExpiry(t *testing.T) {
 	set := f.keySet(t)
 	opts := append(parseOpts(), jwt.WithRequiredClaim("exp"))
 
-	for _, exp := range []string{"0", "0.5", "0e0"} {
+	for _, exp := range []string{"0", "0.5", "0e0", `"0001-01-01T00:00:00Z"`} {
 		t.Run("exp "+exp, func(t *testing.T) {
 			payload := `{"iss":"` + issuer + `","aud":"` + audience + `","exp":` + exp + `}`
 			signed, err := signWithHeaders([]byte(payload), jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "JWT"})

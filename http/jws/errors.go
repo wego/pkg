@@ -32,7 +32,8 @@ var (
 	// is not a canonical compact JWS, or its "typ" header is wrong for that
 	// method (Verify refuses a JWT, ParseJWT needs one), or a token checked
 	// against a KeySet has a "crit" or "b64" header. From ParseJWT it also
-	// means the payload is not a claims object, or "exp" is 0.
+	// means the payload is not a claims object, or "exp" is a value that jwx
+	// reads as no expiry.
 	ErrInvalidToken = errors.New("jws: invalid token")
 	// ErrAlgorithmMismatch means a token's alg header differs from the
 	// algorithm registered for its kid.

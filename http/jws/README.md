@@ -149,8 +149,8 @@ provider. `KeySet.Verify` refuses a token with no kid.
   member and no `aud`) fails with `ErrInvalidToken` too.
 - If the token has `exp`, `nbf` or `iat`, `ParseJWT` checks them. To require
   `exp`, pass `jwt.WithRequiredClaim("exp")`. jwx reads an `exp` whose Unix
-  time is 0 (such as `"exp": 0`) as no expiry, so `ParseJWT` fails it with
-  `ErrInvalidToken`.
+  time is 0 (such as `"exp": 0`), or the zero time (`"0001-01-01T00:00:00Z"`),
+  as no expiry, so `ParseJWT` fails it with `ErrInvalidToken`.
 - Give each key in a set one purpose: signing through `Sign` and `SignJWT`.
   `Verify` tells a signed body from a JWT by `typ` and kid, so an untyped JWT
   with a kid, signed by the same key elsewhere, would pass `Verify`.

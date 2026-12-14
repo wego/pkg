@@ -283,9 +283,9 @@ const MaxTruncation = time.Second
 //     a JWS or JWE in JSON form, so a token nested in the payload is not
 //     verified and unwrapped by jwt.Parse in place of the outer token, and
 //     not a JWK or JWK set (a "kty" or "keys" member and no "aud");
-//   - refuses an "exp" that jwx reads as unset because its Unix time is 0,
-//     so a token with "exp": 0 cannot pass jwt.WithRequiredClaim("exp")
-//     and never expire;
+//   - refuses an "exp" that jwx reads as unset (Unix time 0, or the zero
+//     time.Time), so a token with "exp": 0 cannot pass
+//     jwt.WithRequiredClaim("exp") and never expire;
 //   - requires "typ" to be JWT (case-insensitive, "application/jwt" too) on
 //     tokens that carry a kid, so a JWS made with Sign for another purpose
 //     cannot pass as a JWT (RFC 8725, section 3.11). A token without a kid,
@@ -318,11 +318,11 @@ func (s *KeySet) ParseJWT(token []byte, opts ...jwt.ValidateOption) (jwt.Token, 
 	if err != nil {
 		return nil, err
 	}
-	// jwx skips the expiry check when "exp" is 0 seconds after the epoch
-	// (also 0.5 or 0e0), as if it were unset, even under
-	// jwt.WithRequiredClaim("exp"). Such a token would never expire.
-	if _, present := tok.Get(jwt.ExpirationKey); present && tok.Expiration().Unix() == 0 {
-		return nil, fmt.Errorf("%w: exp is 0, which jwx reads as no expiry", ErrInvalidToken)
+	// jwx skips the expiry check when "exp" is the zero time.Time or 0
+	// seconds after the epoch (also 0.5 or 0e0), as if it were unset, even
+	// under jwt.WithRequiredClaim("exp"). Such a token would never expire.
+	if _, present := tok.Get(jwt.ExpirationKey); present && (tok.Expiration().IsZero() || tok.Expiration().Unix() == 0) {
+		return nil, fmt.Errorf("%w: exp is a value jwx reads as no expiry", ErrInvalidToken)
 	}
 	return tok, nil
 }
