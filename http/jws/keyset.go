@@ -97,7 +97,15 @@ func checkJWKKeyID(key Key) error {
 // KeySet holds verification keys indexed by kid. It is immutable and safe for
 // concurrent use: it keeps its own copy of each public key, and Key returns
 // another copy. It implements jws.KeyProvider, so it also works with
-// jws.WithKeyProvider and jwt.WithKeyProvider.
+// jws.WithKeyProvider and jwt.WithKeyProvider. Those routes run only the key
+// selection in FetchKeys, which also verifies a token without a kid with the
+// default key. They skip the checks that Verify and ParseJWT add: the
+// canonical form, the "typ" rules, the payload and "exp" checks and the claim
+// option limits.
+//
+// Give each key in a set one purpose: signing through Sign and SignJWT only.
+// Verify tells a signed body from a JWT by "typ" and kid, so an untyped JWT
+// with a kid, signed by the same key outside this package, passes Verify.
 type KeySet struct {
 	keys       map[string]Key
 	defaultKID string
@@ -271,9 +279,13 @@ const MaxTruncation = time.Second
 //   - accepts only the canonical compact form (see isCanonicalCompact), so
 //     an ML-DSA token has one encoding; an ECDSA token stays malleable (see
 //     Verify), so key a replay store on "jti", not the token string;
-//   - requires the payload to be a JSON object that is not itself a JWS or
-//     JWE in JSON form, so a token nested in the payload is not verified and
-//     unwrapped by jwt.Parse in place of the outer token;
+//   - requires the payload to be a JSON object that jwx reads as claims: not
+//     a JWS or JWE in JSON form, so a token nested in the payload is not
+//     verified and unwrapped by jwt.Parse in place of the outer token, and
+//     not a JWK or JWK set (a "kty" or "keys" member and no "aud");
+//   - refuses an "exp" that jwx reads as unset because its Unix time is 0,
+//     so a token with "exp": 0 cannot pass jwt.WithRequiredClaim("exp")
+//     and never expire;
 //   - requires "typ" to be JWT (case-insensitive, "application/jwt" too) on
 //     tokens that carry a kid, so a JWS made with Sign for another purpose
 //     cannot pass as a JWT (RFC 8725, section 3.11). A token without a kid,
@@ -302,7 +314,17 @@ func (s *KeySet) ParseJWT(token []byte, opts ...jwt.ValidateOption) (jwt.Token, 
 		jwt.WithValidate(true),
 		jwt.WithResetValidators(false),
 	)
-	return jwt.Parse(token, parseOpts...)
+	tok, err := jwt.Parse(token, parseOpts...)
+	if err != nil {
+		return nil, err
+	}
+	// jwx skips the expiry check when "exp" is 0 seconds after the epoch
+	// (also 0.5 or 0e0), as if it were unset, even under
+	// jwt.WithRequiredClaim("exp"). Such a token would never expire.
+	if _, present := tok.Get(jwt.ExpirationKey); present && tok.Expiration().Unix() == 0 {
+		return nil, fmt.Errorf("%w: exp is 0, which jwx reads as no expiry", ErrInvalidToken)
+	}
+	return tok, nil
 }
 
 var (
@@ -333,14 +355,16 @@ func checkValidateOption(opt jwt.ValidateOption) error {
 }
 
 // hasJSONObjectPayload reports whether the payload segment of a canonical
-// compact token decodes to a JSON object that jwx does not read as a JWS or
-// JWE in JSON form.
+// compact token decodes to a JSON object that jwt.Parse reads as claims. jwx
+// reads some objects as another format: a JWS or JWE in JSON form, which it
+// would verify or decrypt as a nested token, and a JWK or JWK set (a "kty" or
+// "keys" member and no "aud"), which it fails with its own error.
 func hasJSONObjectPayload(token []byte) bool {
 	payload, err := base64.RawURLEncoding.DecodeString(string(bytes.Split(token, []byte{'.'})[1]))
 	if err != nil {
 		return false
 	}
-	if f := jwx.GuessFormat(payload); f == jwx.JWS || f == jwx.JWE {
+	if f := jwx.GuessFormat(payload); f != jwx.JWT && f != jwx.UnknownFormat {
 		return false
 	}
 	var claims map[string]json.RawMessage
@@ -365,7 +389,8 @@ func protectedTypeAndKID(compact []byte) (typ string, hasKID, ok bool) {
 	if !found {
 		return "", hasKID, true
 	}
-	return typ, hasKID, json.Unmarshal(v, &typ) == nil
+	err = json.Unmarshal(v, &typ)
+	return typ, hasKID, err == nil
 }
 
 // typedJWTProvider adds the "typ" check of ParseJWT to the set's key selection.

@@ -13,7 +13,8 @@ var (
 	// ErrUnsupportedKey means the key's type does not fit the algorithm.
 	ErrUnsupportedKey = errors.New("jws: unsupported key type")
 	// ErrKeyMismatch means the key's type fits the algorithm but its parameter
-	// set or curve does not, for example an ML-DSA-44 key for ML-DSA-65.
+	// set or curve does not, for example an ML-DSA-44 key for ML-DSA-65, or a
+	// jwk.Key's own kid or alg differs from the ID or algorithm it is given.
 	ErrKeyMismatch = errors.New("jws: key does not match algorithm")
 	// ErrNoPrivateKey means a JWK has no "priv" member.
 	ErrNoPrivateKey = errors.New("jws: JWK has no private key")
@@ -22,14 +23,16 @@ var (
 	// ErrInvalidKeySet means NewKeySet got an empty, duplicate or unknown kid.
 	ErrInvalidKeySet = errors.New("jws: invalid key set")
 	// ErrMissingKeyID means a token has no kid and the key set has no default
-	// key, or a signing key has no ID.
+	// key, a token given to KeySet.Verify has no kid (the default key is for
+	// ParseJWT only), or a signing key has no ID.
 	ErrMissingKeyID = errors.New("jws: missing key ID")
 	// ErrUnknownKeyID means a token's kid is not in the key set.
 	ErrUnknownKeyID = errors.New("jws: unknown key ID")
 	// ErrInvalidToken means a token given to KeySet.Verify or KeySet.ParseJWT
 	// is not a canonical compact JWS, or its "typ" header is wrong for that
 	// method (Verify refuses a JWT, ParseJWT needs one), or a token checked
-	// against a KeySet has a "crit" or "b64" header.
+	// against a KeySet has a "crit" or "b64" header. From ParseJWT it also
+	// means the payload is not a claims object, or "exp" is 0.
 	ErrInvalidToken = errors.New("jws: invalid token")
 	// ErrAlgorithmMismatch means a token's alg header differs from the
 	// algorithm registered for its kid.

@@ -96,7 +96,10 @@ drift, and `jwt.WithTruncation` at most `MaxTruncation`, 1 second (else it
 fails with `ErrInvalidOption`). `KeySet` is also a
 `jws.KeyProvider`, so `jwt.Parse(token, jwt.WithKeyProvider(set))` works, but
 it skips the checks that only `ParseJWT` makes: the option limits above, and
-the canonical form, JSON-object payload and `typ` checks below.
+the canonical form, JSON-object payload, `typ` and `exp` checks below. It
+still runs the key selection, so it also verifies a token with no kid with
+the `WithDefaultKeyID` key, and so does `jws.Verify` with the set as key
+provider. `KeySet.Verify` refuses a token with no kid.
 
 - The key is chosen by the protected `kid` header. An unknown kid fails with
   `ErrUnknownKeyID`. It never falls back to another key.
@@ -142,8 +145,15 @@ the canonical form, JSON-object payload and `typ` checks below.
   or JWE in JSON form. Else it fails with `ErrInvalidToken`. Without this,
   `jwt.Parse` would verify a JWS nested in the payload and return the inner
   token's claims, and that inner token would skip the canonical-form check.
+  A payload that jwx reads as a JWK or JWK set (a top-level `kty` or `keys`
+  member and no `aud`) fails with `ErrInvalidToken` too.
 - If the token has `exp`, `nbf` or `iat`, `ParseJWT` checks them. To require
-  `exp`, pass `jwt.WithRequiredClaim("exp")`.
+  `exp`, pass `jwt.WithRequiredClaim("exp")`. jwx reads an `exp` whose Unix
+  time is 0 (such as `"exp": 0`) as no expiry, so `ParseJWT` fails it with
+  `ErrInvalidToken`.
+- Give each key in a set one purpose: signing through `Sign` and `SignJWT`.
+  `Verify` tells a signed body from a JWT by `typ` and kid, so an untyped JWT
+  with a kid, signed by the same key elsewhere, would pass `Verify`.
 
 You can match the errors of `NewKeySet`, `ParseJWK`, the signing helpers and
 the key selection with `errors.Is`, also after `jwt.Parse` wraps them. Errors

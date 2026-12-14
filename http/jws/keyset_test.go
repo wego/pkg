@@ -210,6 +210,56 @@ func Test_KeySet_ExpiredToken(t *testing.T) {
 	assert.ErrorIs(t, err, jwt.ErrTokenExpired())
 }
 
+// Test_KeySet_ParseJWT_RefusesZeroExpiry pins that an "exp" that jwx reads as
+// unset (its Unix time is 0) fails: jwx skips the expiry check for it, also
+// under jwt.WithRequiredClaim("exp"), so the token would never expire.
+func Test_KeySet_ParseJWT_RefusesZeroExpiry(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+	opts := append(parseOpts(), jwt.WithRequiredClaim("exp"))
+
+	for _, exp := range []string{"0", "0.5", "0e0"} {
+		t.Run("exp "+exp, func(t *testing.T) {
+			payload := `{"iss":"` + issuer + `","aud":"` + audience + `","exp":` + exp + `}`
+			signed, err := signWithHeaders([]byte(payload), jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "JWT"})
+			require.NoError(t, err)
+
+			_, err = set.ParseJWT(signed, opts...)
+			assert.ErrorIs(t, err, jws.ErrInvalidToken)
+		})
+	}
+
+	t.Run("exp of 1 is expired, not unset", func(t *testing.T) {
+		payload := `{"iss":"` + issuer + `","aud":"` + audience + `","exp":1}`
+		signed, err := signWithHeaders([]byte(payload), jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "JWT"})
+		require.NoError(t, err)
+
+		_, err = set.ParseJWT(signed, opts...)
+		assert.ErrorIs(t, err, jwt.ErrTokenExpired())
+	})
+}
+
+// Test_KeySet_ParseJWT_RefusesKeyShapedClaims pins that a payload that jwx
+// reads as a JWK or JWK set (a top-level "kty" or "keys" and no "aud") fails
+// with the package error, not jwx's "unsupported format".
+func Test_KeySet_ParseJWT_RefusesKeyShapedClaims(t *testing.T) {
+	f := newKeyFixture(t)
+	set := f.keySet(t)
+
+	for name, payload := range map[string]string{
+		"kty claim":  `{"iss":"` + issuer + `","kty":"EC"}`,
+		"keys claim": `{"iss":"` + issuer + `","keys":[]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			signed, err := signWithHeaders([]byte(payload), jws.MLDSA65, f.mldsa65, map[string]string{"kid": "pq-1", "typ": "JWT"})
+			require.NoError(t, err)
+
+			_, err = set.ParseJWT(signed, jwt.WithIssuer(issuer))
+			assert.ErrorIs(t, err, jws.ErrInvalidToken)
+		})
+	}
+}
+
 // A caller cannot drop the default exp, nbf and iat checks: ParseJWT pins
 // jwt.WithResetValidators(false) after the caller's options.
 func Test_KeySet_ResetValidatorsKeepsExpiryCheck(t *testing.T) {
@@ -444,6 +494,22 @@ func Test_KeySet_RefusesNonCanonicalEncoding(t *testing.T) {
 	_, err = set.Verify(signedBody)
 	require.NoError(t, err, "the canonical body verifies")
 	for name, token := range nonCanonicalVariants(t, signedBody) {
+		t.Run("Verify: "+name, func(t *testing.T) {
+			_, err := set.Verify(token)
+			assert.ErrorIs(t, err, jws.ErrInvalidToken)
+		})
+	}
+
+	// Each segment is canonical base64url, so only the segment count refuses
+	// these. Without it, the payload lookup in ParseJWT panics.
+	for name, token := range map[string][]byte{
+		"one segment":  []byte("abcd"),
+		"two segments": []byte("abcd.abcd"),
+	} {
+		t.Run("ParseJWT: "+name, func(t *testing.T) {
+			_, err := set.ParseJWT(token, parseOpts()...)
+			assert.ErrorIs(t, err, jws.ErrInvalidToken)
+		})
 		t.Run("Verify: "+name, func(t *testing.T) {
 			_, err := set.Verify(token)
 			assert.ErrorIs(t, err, jws.ErrInvalidToken)
