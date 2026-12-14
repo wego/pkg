@@ -141,6 +141,33 @@ func Test_KeySet_TamperedToken(t *testing.T) {
 	assert.Error(t, err)
 }
 
+// Test_KeySet_KidPicksAmongSameAlg pins that the kid alone picks the key: in
+// a set of two keys with the same algorithm, a token labelled with one kid
+// but signed by the other key fails, so key selection does not try every key
+// of the token's alg.
+func Test_KeySet_KidPicksAmongSameAlg(t *testing.T) {
+	a, err := jws.GenerateKey(jws.MLDSA65)
+	require.NoError(t, err)
+	b, err := jws.GenerateKey(jws.MLDSA65)
+	require.NoError(t, err)
+	set, err := jws.NewKeySet([]jws.Key{
+		{ID: "a", Algorithm: jws.MLDSA65, Key: a.PublicKey()},
+		{ID: "b", Algorithm: jws.MLDSA65, Key: b.PublicKey()},
+	})
+	require.NoError(t, err)
+
+	signed, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "b", Algorithm: jws.MLDSA65, Key: b})
+	require.NoError(t, err)
+	_, err = set.ParseJWT(signed, parseOpts()...)
+	require.NoError(t, err, "b's token verifies under b's kid")
+
+	// Signed by b but labelled with a's kid, so only a's key may be tried.
+	mislabelled, err := jws.SignJWT(newToken(t, time.Now().Add(time.Minute)), jws.Key{ID: "a", Algorithm: jws.MLDSA65, Key: b})
+	require.NoError(t, err)
+	_, err = set.ParseJWT(mislabelled, parseOpts()...)
+	assert.True(t, jwxjws.IsVerificationError(err), "want a verification error, got %v", err)
+}
+
 func Test_KeySet_WrongKid(t *testing.T) {
 	f := newKeyFixture(t)
 	set := f.keySet(t)
@@ -367,7 +394,7 @@ func Test_KeySet_StoresPublicKeysOnly(t *testing.T) {
 
 	_, ok := set.Key("missing")
 	assert.False(t, ok)
-	assert.ElementsMatch(t, []string{"es-1", "pq-1"}, set.KeyIDs())
+	assert.Equal(t, []string{"es-1", "pq-1"}, set.KeyIDs())
 }
 
 // Test_KeySet_KeysAreCopies pins that the set shares no key memory with its
