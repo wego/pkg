@@ -89,8 +89,9 @@ func isPrivateKey(key any) bool {
 
 // Sign signs payload as a compact JWS and puts key.ID in the protected "kid"
 // header. A jwk.Key with its own kid must use key.ID as that kid: jwx would
-// put the jwk.Key's kid in the header instead. The key must pass the check
-// NewKeySet makes, else Sign fails with that error.
+// put the jwk.Key's kid in the header instead. The key must be private, else
+// Sign fails with ErrUnsupportedKey, and must pass the check NewKeySet makes,
+// else Sign fails with that error.
 func Sign(payload []byte, key Key) ([]byte, error) {
 	hdrs, err := protectedHeaders(key)
 	if err != nil {

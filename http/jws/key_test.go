@@ -101,6 +101,16 @@ func Test_Sign_RefusesPublicKey(t *testing.T) {
 			assert.ErrorIs(t, err, jws.ErrUnsupportedKey, "Sign")
 			_, err = jws.SignJWT(tok, key)
 			assert.ErrorIs(t, err, jws.ErrUnsupportedKey, "SignJWT")
+
+			// The redacted forms must report a public key as not private.
+			want := fmt.Sprintf("Key{kid:%q alg:%s private:false}", key.ID, key.Algorithm)
+			assert.Equal(t, want, fmt.Sprint(key))
+			data, err := json.Marshal(key)
+			require.NoError(t, err)
+			assert.JSONEq(t, `{"kid":"`+key.ID+`","alg":"`+key.Algorithm.String()+`","private":false}`, string(data))
+			var out bytes.Buffer
+			slog.New(slog.NewTextHandler(&out, nil)).Info("verification key", "key", key)
+			assert.Contains(t, out.String(), "key.alg="+key.Algorithm.String()+" key.private=false")
 		})
 	}
 }
