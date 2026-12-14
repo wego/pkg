@@ -5,7 +5,7 @@ go 1.26.0
 toolchain go1.27.4
 
 require (
-	github.com/getsentry/sentry-go v0.50.0
+	github.com/getsentry/sentry-go v0.50.1
 	github.com/go-playground/validator/v10 v10.25.0
 	github.com/stretchr/testify v1.12.1
 	github.com/wego/pkg/common v0.2.3
