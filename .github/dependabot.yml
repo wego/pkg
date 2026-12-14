@@ -18,6 +18,7 @@ updates:
       - "/http/auth"
       - "/http/binding"
       - "/http/header"
+      - "/http/jws"
       - "/http/jwt"
       - "/http/middleware"
       - "/http/wegin"
