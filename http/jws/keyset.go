@@ -9,6 +9,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
+	"log/slog"
 	"sort"
 	"strings"
 	"time"
@@ -28,10 +30,61 @@ const maxQuotedKeyID = 64
 // To sign, Key holds an *mldsa.PrivateKey for ML-DSA or an *ecdsa.PrivateKey
 // (or a jwk.Key holding one) for ES256, ES384 or ES512. In a KeySet it can
 // hold the private or the public key; the set keeps only the public key.
+//
+// fmt (with any verb), slog and json.Marshal show only the ID, the algorithm
+// and whether Key is private, never the key material.
 type Key struct {
 	ID        string
 	Algorithm jwa.SignatureAlgorithm
 	Key       any
+}
+
+// String describes the key without its key material.
+func (k Key) String() string {
+	return fmt.Sprintf("Key{kid:%q alg:%s private:%t}", k.ID, k.Algorithm, isPrivateKey(k.Key))
+}
+
+// Format prints String for every fmt verb, so no verb reaches the key.
+func (k Key) Format(f fmt.State, _ rune) {
+	_, _ = io.WriteString(f, k.String())
+}
+
+// LogValue describes the key to slog without its key material.
+func (k Key) LogValue() slog.Value {
+	return slog.GroupValue(
+		slog.String("kid", k.ID),
+		slog.String("alg", k.Algorithm.String()),
+		slog.Bool("private", isPrivateKey(k.Key)),
+	)
+}
+
+// MarshalJSON writes the ID, the algorithm and whether the key is private,
+// never the key material. A Key is not a key format: publish a public key
+// with NewPublicJWK or jwk.FromRaw.
+func (k Key) MarshalJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		KeyID     string `json:"kid"`
+		Algorithm string `json:"alg"`
+		Private   bool   `json:"private"`
+	}{k.ID, k.Algorithm.String(), isPrivateKey(k.Key)})
+}
+
+// isPrivateKey reports whether key is a non-nil ECDSA or ML-DSA private key,
+// raw or held in a jwk.Key.
+func isPrivateKey(key any) bool {
+	switch k := key.(type) {
+	case *ecdsa.PrivateKey:
+		return k != nil
+	case *mldsa.PrivateKey:
+		return k != nil
+	case jwk.Key:
+		var raw any
+		if k.Raw(&raw) != nil {
+			return false
+		}
+		return isPrivateKey(raw)
+	}
+	return false
 }
 
 // Sign signs payload as a compact JWS and puts key.ID in the protected "kid"
@@ -71,6 +124,9 @@ func protectedHeaders(key Key) (jwxjws.Headers, error) {
 	// KeySet refuses (a mislabelled curve, a symmetric algorithm).
 	if _, err := verificationKey(key.Algorithm, key.Key); err != nil {
 		return nil, err
+	}
+	if !isPrivateKey(key.Key) {
+		return nil, fmt.Errorf("%w: %s signing needs a private key, got %T", ErrUnsupportedKey, key.Algorithm, key.Key)
 	}
 	hdrs := jwxjws.NewHeaders()
 	if err := hdrs.Set(jwxjws.KeyIDKey, key.ID); err != nil {

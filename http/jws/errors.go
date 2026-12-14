@@ -10,7 +10,8 @@ import "errors"
 var (
 	// ErrUnsupportedAlgorithm means the algorithm is not one this package handles.
 	ErrUnsupportedAlgorithm = errors.New("jws: unsupported algorithm")
-	// ErrUnsupportedKey means the key's type does not fit the algorithm.
+	// ErrUnsupportedKey means the key's type does not fit the algorithm, or
+	// Sign or SignJWT got a public key.
 	ErrUnsupportedKey = errors.New("jws: unsupported key type")
 	// ErrKeyMismatch means the key's type fits the algorithm but its parameter
 	// set or curve does not, for example an ML-DSA-44 key for ML-DSA-65, or a

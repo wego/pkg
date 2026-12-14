@@ -74,7 +74,13 @@ jwx would put the `jwk.Key`'s kid in the header instead. `NewKeySet` applies
 the same rule, so a rotation typo cannot register a key under another kid.
 Signing also makes the key check that `NewKeySet` makes, so a key on the
 wrong curve for its algorithm, or a symmetric algorithm such as `HS256`, fails
-instead of signing a token that every key set refuses.
+instead of signing a token that every key set refuses. A public key, raw or in
+a `jwk.Key`, fails with `ErrUnsupportedKey`.
+
+`fmt` with any verb, `slog` and `json.Marshal` show a `Key` as its ID,
+algorithm and whether it is private, never the key material. That holds for
+the `Key` value itself; a struct of your own that holds the raw private key
+can still print it.
 
 ## Verifying with a key set
 
