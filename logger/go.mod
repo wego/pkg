@@ -8,7 +8,7 @@ require (
 	github.com/antchfx/xmlquery v1.4.4
 	github.com/spf13/viper v1.21.0
 	github.com/stretchr/testify v1.12.1
-	github.com/valyala/fastjson v1.6.4
+	github.com/valyala/fastjson v1.6.10
 	github.com/wego/pkg/collection v0.2.1
 	github.com/wego/pkg/common v0.2.3
 	github.com/wego/pkg/errors v0.4.12
